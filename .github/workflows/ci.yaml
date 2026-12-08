@@ -24,6 +24,6 @@ jobs:
   # serves a Unix socket on Linux and macOS, so its tests run on Linux alone;
   # make vet vets the macOS code there.
   ci:
-    uses: smartcard-go/.github/.github/workflows/go-ci.yaml@v1.1.0
+    uses: smartcard-go/.github/.github/workflows/go-ci.yaml@3b9354686245683a216967124cd92319be136480afcdaf4ec548dc964dcd4c0b # v1.1.0
     with:
       test-os: '["ubuntu-latest"]'
