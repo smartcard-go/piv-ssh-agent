@@ -15,6 +15,10 @@ import (
 // cannot ask for.
 var errNoPIN = errors.New("agent: the card wants its PIN, and no PIN was given")
 
+// errCardLeft is an operation, or a prompt for the PIN, that the card's
+// leaving ended.
+var errCardLeft = errors.New("agent: the card left")
+
 // pinFunc gives the card the PIN it wants, as piv.WithPIN calls it.
 type pinFunc = func(piv.Reference) ([]byte, error)
 
@@ -31,7 +35,7 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 		defer clear(b)
 		return onCard(ctx, c.reader, true, func(p *piv.Card) error { return p.Verify(ctx, c.pinRef, b) })
 	})
-	if err != nil && !errors.Is(err, prompt.ErrCanceled) {
+	if err != nil && !errors.Is(err, prompt.ErrCanceled) && !errors.Is(err, errCardLeft) {
 		a.log.WarnContext(ctx, "asking for the PIN", "reader", c.reader, "err", err)
 	}
 }
@@ -42,16 +46,22 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 // person cancels; the kept one, refused, is forgotten and never presented
 // again, so that the agent cannot block the card. One operation uses the card
 // at a time, so that a prompt already open, as at the card's arrival, is
-// waited for rather than opened twice.
+// waited for rather than opened twice. The card leaving ends a prompt open
+// for it, with errCardLeft.
 func (a *Agent) withPIN(ctx context.Context, c *card, op func(pin pinFunc) error) error {
+	present, stop := c.whilePresent(ctx)
+	defer stop()
 	for why := ""; ; {
-		src := &pinSource{a: a, c: c, ctx: ctx, why: why}
+		src := &pinSource{a: a, c: c, ctx: present, why: why}
 		c.busy.Lock()
 		err := op(src.pin)
 		src.done(err == nil)
 		c.busy.Unlock()
 		if err == nil {
 			return nil
+		}
+		if c.present.Err() != nil {
+			return errCardLeft
 		}
 		reason, blocked := refusal(err)
 		switch {

@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net"
@@ -264,6 +265,43 @@ func TestSignaturesAtOnceAskForThePINOnce(t *testing.T) {
 	}
 	if n := len(f.p.prompts()); n != 2 {
 		t.Errorf("asked %d times, not twice: at the arrival, then once for both", n)
+	}
+}
+
+// waiter asks for a PIN that nobody gives: each prompt waits for its context
+// to end.
+type waiter struct {
+	asked chan struct{}
+	ended chan error
+}
+
+func (w *waiter) PIN(ctx context.Context, _ prompt.Request) ([]byte, error) {
+	w.asked <- struct{}{}
+	<-ctx.Done()
+	w.ended <- ctx.Err()
+	return nil, ctx.Err()
+}
+
+func (w *waiter) Confirm(context.Context, prompt.Request) (bool, error) { return false, nil }
+
+// The card leaving ends the prompt for its PIN, rather than leaving it open
+// for a card that is gone.
+func TestTheCardLeavingEndsItsPrompt(t *testing.T) {
+	w := &waiter{asked: make(chan struct{}, 1), ended: make(chan error, 1)}
+	f := newFixture(t, agent.Options{Prompter: w})
+	select {
+	case <-w.asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the PIN was not asked for")
+	}
+	f.svc.SetCard(reader, nil)
+	select {
+	case err := <-w.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("the prompt ended with %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the prompt outlived the card")
 	}
 }
 

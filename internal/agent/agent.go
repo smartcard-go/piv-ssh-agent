@@ -92,6 +92,7 @@ func (a *Agent) add(ctx context.Context, reader pcsc.Reader) (*card, bool) {
 		a.log.DebugContext(ctx, "no PIV card", "reader", reader, "err", err)
 		return nil, false
 	}
+	c.present, c.leave = context.WithCancel(ctx)
 	a.mu.Lock()
 	a.cards[reader] = c
 	a.mu.Unlock()

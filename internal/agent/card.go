@@ -27,6 +27,9 @@ type card struct {
 
 	busy sync.Mutex // held while the card is used, or its PIN asked for: one at a time
 
+	present context.Context //nolint:containedctx // ends when the card leaves, and the prompts for its PIN with it
+	leave   context.CancelFunc
+
 	mu   sync.Mutex
 	pin  *secret.PIN
 	gone bool
@@ -144,10 +147,19 @@ func (c *card) forgetPINLocked() {
 
 // close forgets the PIN for good: the card has left.
 func (c *card) close() {
+	c.leave()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.gone = true
 	c.forgetPINLocked()
+}
+
+// whilePresent is ctx, ending also when the card leaves: a prompt for its
+// PIN ends with it.
+func (c *card) whilePresent(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.present, cancel)
+	return ctx, func() { stop(); cancel() }
 }
 
 // onCard runs fn on the PIV application of the card in reader, in one
