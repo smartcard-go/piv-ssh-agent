@@ -1,0 +1,78 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: piv-ssh-agent
+
+builds:
+  - id: piv-ssh-agent
+    main: ./cmd/piv-ssh-agent
+    binary: piv-ssh-agent
+    ldflags:
+      - -s -w
+    env:
+      - CGO_ENABLED=0
+    # An SSH agent serves a Unix socket.
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - arm64
+      - amd64
+
+archives:
+  - formats: [ tar.gz ]
+    files:
+      - LICENSE
+      - README.md
+      - THIRD_PARTY_LICENSES/**/*
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- title .Os }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else }}{{ .Arch }}{{ end }}
+
+nfpms:
+  - &package
+    id: deb
+    ids: [piv-ssh-agent]
+    package_name: piv-ssh-agent
+    file_name_template: "{{ .PackageName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    maintainer: Christopher Lillthors <2980023+christopherL91@users.noreply.github.com>
+    vendor: smartcard-go
+    homepage: https://github.com/smartcard-go/piv-ssh-agent
+    description: |-
+      An SSH agent for the keys on PIV cards.
+
+      piv-ssh-agent offers ssh and git the keys of the PIV cards in the
+      computer's readers, asks for a card's PIN through pinentry as the card
+      arrives, and signs on the card. It needs the PC/SC service (pcscd).
+    license: MIT
+    section: utils
+    formats: [deb]
+    dependencies: [libpcsclite1]
+    recommends: [pcscd, pinentry-gnome3]
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/piv-ssh-agent/LICENSE
+        type: license
+      - src: THIRD_PARTY_LICENSES/
+        dst: /usr/share/doc/piv-ssh-agent/third_party_licenses
+        type: tree
+  - <<: *package
+    id: rpm
+    formats: [rpm]
+    dependencies: [pcsc-lite-libs]
+    recommends: [pcsc-lite, pinentry]
+
+changelog:
+  use: github-native
+
+release:
+  github:
+    owner: smartcard-go
+    name: piv-ssh-agent
+  footer: >-
+
+    ---
+
+    Released by [GoReleaser](https://github.com/goreleaser/goreleaser).
