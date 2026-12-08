@@ -1,13 +1,13 @@
 // Package prompt asks the person at the computer for a PIN, or to allow a
-// signature, through an SSH_ASKPASS program, spoken to as OpenSSH's ssh-agent
-// speaks to it: the question is the program's argument; a PIN is what it
-// writes; a confirmation is asked with SSH_ASKPASS_PROMPT=confirm, and
-// allowed where it exits 0 writing "yes" or nothing.
+// signature: through an SSH_ASKPASS program, spoken to as OpenSSH's ssh-agent
+// speaks to it, or at the agent's terminal. An askpass program's question is
+// its argument; a PIN is what it writes; a confirmation is asked with
+// SSH_ASKPASS_PROMPT=confirm, and allowed where it exits 0 writing "yes" or
+// nothing.
 package prompt
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -35,13 +35,29 @@ type Prompter interface {
 	Confirm(ctx context.Context, r Request) (bool, error)
 }
 
-// Find is the askpass program SSH_ASKPASS names, or else ssh-askpass on
-// PATH, as OpenSSH looks for one.
-func Find() (Askpass, error) {
-	program := cmp.Or(os.Getenv("SSH_ASKPASS"), "ssh-askpass")
+// openTerminal is OpenTerminal; tests replace it.
+var openTerminal = func() (Prompter, error) { return OpenTerminal() }
+
+// Find is how to ask: the askpass program SSH_ASKPASS names; else the
+// agent's terminal, where it runs in one; else ssh-askpass on PATH.
+func Find() (Prompter, error) {
+	if program := os.Getenv("SSH_ASKPASS"); program != "" {
+		return askpass(program)
+	}
+	if t, err := openTerminal(); err == nil {
+		return t, nil
+	}
+	p, err := askpass("ssh-askpass")
+	if err != nil {
+		return nil, fmt.Errorf("%w: set SSH_ASKPASS, run the agent in a terminal, or put ssh-askpass on PATH", err)
+	}
+	return p, nil
+}
+
+func askpass(program string) (Prompter, error) {
 	path, err := exec.LookPath(program)
 	if err != nil {
-		return Askpass{}, fmt.Errorf("prompt: no askpass program %q: %w: set SSH_ASKPASS, or put ssh-askpass on PATH", program, err)
+		return nil, fmt.Errorf("prompt: no askpass program %q: %w", program, err)
 	}
 	return Askpass{Program: path}, nil
 }

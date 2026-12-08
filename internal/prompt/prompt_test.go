@@ -57,24 +57,38 @@ echo '`+answer+`'`)
 }
 
 func TestFind(t *testing.T) {
+	tty := &Terminal{}
+	withTerminal := func() (Prompter, error) { return tty, nil }
+	noTerminal := func() (Prompter, error) { return nil, errors.New("no terminal") }
+	defer func(f func() (Prompter, error)) { openTerminal = f }(openTerminal)
+
+	// SSH_ASKPASS first, even in a terminal.
 	program := script(t, "my-askpass", `exit 0`)
 	t.Setenv("SSH_ASKPASS", program)
-	if a, err := Find(); err != nil || a.Program != program {
-		t.Errorf("Find with SSH_ASKPASS = %+v, %v", a, err)
+	openTerminal = withTerminal
+	if p, err := Find(); err != nil || p != Prompter(Askpass{Program: program}) {
+		t.Errorf("Find with SSH_ASKPASS = %+v, %v", p, err)
 	}
+
+	// Else the terminal, ahead of ssh-askpass on PATH.
 	t.Setenv("SSH_ASKPASS", "")
-	t.Setenv("PATH", filepath.Dir(program))
-	if a, err := Find(); err == nil {
-		t.Errorf("Find with no ssh-askpass on PATH = %+v", a)
-	}
 	if err := os.Rename(program, filepath.Join(filepath.Dir(program), "ssh-askpass")); err != nil {
 		t.Fatal(err)
 	}
-	if a, err := Find(); err != nil || filepath.Base(a.Program) != "ssh-askpass" {
-		t.Errorf("Find of ssh-askpass on PATH = %+v, %v", a, err)
+	t.Setenv("PATH", filepath.Dir(program))
+	if p, err := Find(); err != nil || p != Prompter(tty) {
+		t.Errorf("Find in a terminal = %+v, %v", p, err)
 	}
+
+	// Else ssh-askpass on PATH.
+	openTerminal = noTerminal
+	if p, err := Find(); err != nil || filepath.Base(p.(Askpass).Program) != "ssh-askpass" {
+		t.Errorf("Find of ssh-askpass on PATH = %+v, %v", p, err)
+	}
+
+	// Else nothing.
 	t.Setenv("PATH", t.TempDir())
-	if _, err := Find(); err == nil {
-		t.Error("Find with no askpass anywhere succeeded")
+	if p, err := Find(); err == nil || p != nil {
+		t.Errorf("Find with no way to ask = %+v, %v", p, err)
 	}
 }

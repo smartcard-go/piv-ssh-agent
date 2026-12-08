@@ -31,9 +31,9 @@ const about = `piv-ssh-agent is an SSH agent for the keys on PIV cards. It liste
 Unix socket, to be named in SSH_AUTH_SOCK, and runs in the foreground, under
 systemd, launchd or a terminal. It offers the keys of 9A, 9C and 9E whose
 certificates are on the PIV cards in the readers, follows the cards as they
-come and go, asks for a card's PIN as it arrives, through SSH_ASKPASS, and
-keeps it until the card leaves. It connects to a card only to sign, and
-resets it after.`
+come and go, asks for a card's PIN as it arrives, through SSH_ASKPASS or
+else at its terminal, and keeps it until the card leaves. It connects to a
+card only to sign, and resets it after.`
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 

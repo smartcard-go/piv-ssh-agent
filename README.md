@@ -14,12 +14,19 @@ piv-ssh-agent &                   # on macOS; on Linux the socket is under $XDG_
 SSH_AUTH_SOCK=~/.piv-ssh-agent.sock ssh-add -l
 ```
 
-It needs the PC/SC service (`pcscd` on Linux; macOS has its own) and, to ask
-for a PIN, an askpass program, as OpenSSH uses: the one `SSH_ASKPASS` names,
-else `ssh-askpass` on `PATH`. It is spoken to as
-`ssh-agent` speaks to it: the question is its argument and the PIN what it
-writes; a confirmation is asked with `SSH_ASKPASS_PROMPT=confirm`, and
-allowed only where it exits 0 writing `yes` or nothing.
+It needs the PC/SC service (`pcscd` on Linux; macOS has its own), and a way
+to ask for a PIN:
+
+1. the askpass program `SSH_ASKPASS` names;
+2. else, where the agent runs in a terminal, that terminal: the PIN typed
+   without echo, an empty line canceling, and a confirmation answered `y` or
+   `n`;
+3. else `ssh-askpass` on `PATH`.
+
+An askpass program is spoken to as `ssh-agent` speaks to it: the question is
+its argument and the PIN what it writes; a confirmation is asked with
+`SSH_ASKPASS_PROMPT=confirm`, and allowed only where it exits 0 writing `yes`
+or nothing.
 
 ## What it does
 
@@ -147,7 +154,7 @@ and in your shell's profile `export SSH_AUTH_SOCK=~/.piv-ssh-agent.sock`.
 | Package | What it is |
 |---|---|
 | `internal/agent` | the agent: the cards, their keys, the kept PINs, the agent protocol |
-| `internal/prompt` | asking for a PIN or a confirmation, through `SSH_ASKPASS` |
+| `internal/prompt` | asking for a PIN or a confirmation, through `SSH_ASKPASS` or the terminal |
 | `internal/secret` | the kept PIN, sealed with memguard |
 | `internal/peer` | the process at the other end of the socket |
 | `internal/activation` | the sockets systemd opened for the agent |
