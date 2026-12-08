@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/smartcard-go/iso7816"
-
 	"github.com/smartcard-go/piv"
 
 	"github.com/smartcard-go/piv-ssh-agent/internal/prompt"
@@ -133,18 +131,14 @@ func refusal(err error) (why string, blocked bool) {
 	if errors.Is(err, piv.ErrReferenceData) {
 		return "A PIN is 6 to 8 digits.", false // the card was not asked: no try spent
 	}
-	if errors.Is(err, iso7816.ErrAuthenticationBlocked) {
-		return "", true
-	}
-	s, ok := errors.AsType[iso7816.Status](err)
-	n, failed := s.RetriesLeft()
+	r, ok := piv.RefusalOf(err)
 	switch {
-	case !ok || !failed:
+	case !ok:
 		return "", false
-	case n == 0:
+	case r.Blocked:
 		return "", true
-	case n == 1:
+	case r.Retries == 1:
 		return "Wrong PIN: 1 try left. One more wrong PIN blocks the card.", false
 	}
-	return fmt.Sprintf("Wrong PIN: %d tries left.", n), false
+	return fmt.Sprintf("Wrong PIN: %d tries left.", r.Retries), false
 }
