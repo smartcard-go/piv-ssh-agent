@@ -14,6 +14,8 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // ErrCanceled is a prompt the person dismissed.
@@ -69,15 +71,17 @@ type Askpass struct {
 
 // PIN runs the program with the question as its argument, and
 // SSH_ASKPASS_PROMPT unset, and is the first line it writes. A program that
-// exits other than 0 was canceled.
+// exits other than 0, or writes nothing, was canceled.
 func (a Askpass) PIN(ctx context.Context, r Request) ([]byte, error) {
 	out, err := a.run(ctx, r, "")
 	if err != nil {
 		return nil, err
 	}
-	pin := bytes.Clone(firstLine(out))
-	clear(out)
-	return pin, nil
+	defer clear(out)
+	if len(firstLine(out)) == 0 {
+		return nil, ErrCanceled // as an empty line at the terminal
+	}
+	return bytes.Clone(firstLine(out)), nil
 }
 
 // Confirm runs the program with SSH_ASKPASS_PROMPT=confirm: the answer is
@@ -95,14 +99,25 @@ func (a Askpass) Confirm(ctx context.Context, r Request) (bool, error) {
 	return answer == "" || strings.EqualFold(answer, "yes"), nil
 }
 
+// closeGrace is how long a program asked to close, as its question ends, has
+// before it is killed.
+const closeGrace = 2 * time.Second
+
 // run runs the program for r, with SSH_ASKPASS_PROMPT set to hint where it is
-// not empty, and is what it wrote.
+// not empty, and is what it wrote. Where ctx ends first, as at the agent's
+// shutdown or as the card leaves, the program is asked to close, with
+// SIGTERM, then killed, and the error is ctx's.
 func (a Askpass) run(ctx context.Context, r Request, hint string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, a.Program, text(r))
 	cmd.Env = environ(hint)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = closeGrace
 	out, err := cmd.Output()
 	if err != nil {
 		clear(out)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if _, ok := errors.AsType[*exec.ExitError](err); ok {
 			return nil, ErrCanceled
 		}

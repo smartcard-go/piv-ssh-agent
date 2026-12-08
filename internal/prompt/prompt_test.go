@@ -1,10 +1,13 @@
 package prompt
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // script writes an executable shell script and returns its path.
@@ -40,6 +43,48 @@ func TestAskpassCanceled(t *testing.T) {
 	}
 	if ok, err := (Askpass{Program: program}).Confirm(t.Context(), Request{}); ok || err != nil {
 		t.Errorf("Confirm of a canceled prompt = %v, %v", ok, err)
+	}
+}
+
+// An empty answer cancels, as an empty line at the terminal does: OK
+// pressed with nothing typed.
+func TestAskpassEmptyPINCancels(t *testing.T) {
+	program := script(t, "askpass", `echo`)
+	if _, err := (Askpass{Program: program}).PIN(t.Context(), Request{}); !errors.Is(err, ErrCanceled) {
+		t.Errorf("an empty PIN: %v", err)
+	}
+}
+
+// A question that ends before it is answered, as its card leaves or the
+// agent stops, asks the program to close with SIGTERM, and is ctx's error.
+func TestAskpassClosesWithTheContext(t *testing.T) {
+	dir := t.TempDir()
+	ready, marker := filepath.Join(dir, "ready"), filepath.Join(dir, "closed")
+	program := script(t, "askpass", `
+trap 'echo TERM > `+marker+`; exit 1' TERM
+: > `+ready+`
+sleep 30 >/dev/null 2>&1 &
+wait`)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go func() {
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	if _, err := (Askpass{Program: program}).PIN(ctx, Request{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("PIN unanswered: %v", err)
+	}
+	if d := time.Since(start); d >= closeGrace {
+		t.Errorf("the program took %v to close", d)
+	}
+	if b, err := os.ReadFile(marker); err != nil || strings.TrimSpace(string(b)) != "TERM" {
+		t.Errorf("the program was not asked to close with SIGTERM: %q, %v", b, err)
 	}
 }
 

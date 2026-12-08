@@ -36,7 +36,8 @@ to ask for a PIN:
 An askpass program is spoken to as `ssh-agent` speaks to it: the question is
 its argument and the PIN what it writes; a confirmation is asked with
 `SSH_ASKPASS_PROMPT=confirm`, and allowed only where it exits 0 writing `yes`
-or nothing.
+or nothing. An empty answer cancels, as an empty line at the terminal does,
+and a card leaving closes the program asking for its PIN, with `SIGTERM`.
 
 ## Try it
 
