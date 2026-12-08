@@ -12,8 +12,6 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,7 +24,7 @@ import (
 	"github.com/smartcard-go/piv"
 	"github.com/smartcard-go/piv/pivtest"
 
-	"github.com/smartcard-go/piv-ssh-agent/agent"
+	"github.com/smartcard-go/piv-ssh-agent/internal/agent"
 	"github.com/smartcard-go/piv-ssh-agent/internal/prompt"
 )
 
@@ -239,6 +237,36 @@ func TestAWrongPINIsAskedAgainWithTheTriesLeft(t *testing.T) {
 	}
 }
 
+// Two signatures that want the PIN at once ask for it once: the second waits
+// for the first, and signs with the PIN it kept.
+func TestSignaturesAtOnceAskForThePINOnce(t *testing.T) {
+	f := newFixture(t, agent.Options{}) // the prompt at the card's arrival is canceled
+	eventually(t, "the PIN asked for", func() bool { return len(f.p.prompts()) == 1 })
+	eventually(t, "the keys", func() bool { return len(f.keys(t)) == 2 })
+	pub, err := ssh.ParsePublicKey(f.keys(t)[0].Blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.p.give("123456")
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		server, conn := net.Pipe()
+		t.Cleanup(func() { _ = conn.Close(); _ = server.Close() })
+		go func() { _ = f.agent.Serve(t.Context(), server) }()
+		wg.Go(func() { _, errs[i] = sshagent.NewClient(conn).Sign(pub, []byte("data")) })
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	if n := len(f.p.prompts()); n != 2 {
+		t.Errorf("asked %d times, not twice: at the arrival, then once for both", n)
+	}
+}
+
 func TestTheCardLeavingForgetsThePIN(t *testing.T) {
 	f := newFixture(t, agent.Options{}, "123456")
 	eventually(t, "the PIN asked for", func() bool { return len(f.p.prompts()) == 1 })
@@ -316,60 +344,6 @@ func TestOtherKeysAreRefused(t *testing.T) {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err := f.client.Add(sshagent.AddedKey{PrivateKey: k}); err == nil {
 		t.Error("a software key was added")
-	}
-}
-
-func TestOpenSSHCertificates(t *testing.T) {
-	dir := t.TempDir()
-	f := newFixture(t, agent.Options{CertDir: dir}, "123456")
-	ca, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	caSigner, err := ssh.NewSignerFromKey(ca)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := ssh.NewPublicKey(&f.ec.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := &ssh.Certificate{
-		Key: pub, CertType: ssh.UserCert, KeyId: "a.person", ValidPrincipals: []string{"person"},
-		ValidBefore: ssh.CertTimeInfinity,
-	}
-	if err := cert.SignCert(rand.Reader, caSigner); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "id_piv-cert.pub"), ssh.MarshalAuthorizedKey(cert), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The certificate is read when the card arrives: take it out and put it back.
-	eventually(t, "the keys", func() bool { return len(f.keys(t)) >= 2 })
-	f.svc.SetCard(reader, nil)
-	eventually(t, "the keys gone", func() bool { return len(f.keys(t)) == 0 })
-	f.p.give("123456")
-	f.insert()
-	eventually(t, "the keys and the certificate", func() bool { return len(f.keys(t)) == 3 })
-	keys := f.keys(t)
-	if keys[1].Format != ssh.CertAlgoECDSA256v01 || !strings.Contains(keys[1].Comment, "certificate a.person") {
-		t.Fatalf("%s %q", keys[1].Format, keys[1].Comment)
-	}
-	f.resetPIN(t)
-	if err := f.sign(t, keys[1], 0); err != nil {
-		t.Error(err)
-	}
-}
-
-func TestPINTimeout(t *testing.T) {
-	f := newFixture(t, agent.Options{PINTimeout: 50 * time.Millisecond}, "123456")
-	eventually(t, "the PIN asked for", func() bool { return len(f.p.prompts()) == 1 })
-	eventually(t, "the keys", func() bool { return len(f.keys(t)) == 2 })
-	time.Sleep(150 * time.Millisecond)
-	f.resetPIN(t)
-	f.p.give("123456")
-	if err := f.sign(t, f.keys(t)[0], 0); err != nil {
-		t.Fatal(err)
-	}
-	if n := len(f.p.prompts()); n != 2 {
-		t.Errorf("asked %d times: the PIN outlived its time", n)
 	}
 }
 

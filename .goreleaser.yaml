@@ -44,13 +44,13 @@ nfpms:
       An SSH agent for the keys on PIV cards.
 
       piv-ssh-agent offers ssh and git the keys of the PIV cards in the
-      computer's readers, asks for a card's PIN through pinentry as the card
+      computer's readers, asks for a card's PIN through SSH_ASKPASS as the card
       arrives, and signs on the card. It needs the PC/SC service (pcscd).
     license: MIT
     section: utils
     formats: [deb]
     dependencies: [libpcsclite1]
-    recommends: [pcscd, pinentry-gnome3]
+    recommends: [pcscd, ssh-askpass]
     contents:
       - src: LICENSE
         dst: /usr/share/doc/piv-ssh-agent/LICENSE
@@ -62,7 +62,7 @@ nfpms:
     id: rpm
     formats: [rpm]
     dependencies: [pcsc-lite-libs]
-    recommends: [pcsc-lite, pinentry]
+    recommends: [pcsc-lite, openssh-askpass]
 
 changelog:
   use: github-native

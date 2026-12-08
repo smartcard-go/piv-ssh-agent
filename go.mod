@@ -7,7 +7,6 @@ require (
 	github.com/smartcard-go/iso7816 v0.0.3
 	github.com/smartcard-go/pcsc v0.0.2
 	github.com/smartcard-go/piv v0.0.3
-	github.com/urfave/cli/v3 v3.14.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0

@@ -1,0 +1,133 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"errors"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
+)
+
+var (
+	// errPIVOnly is a key the agent was asked to add or remove: it holds the
+	// keys of PIV cards, which come and go with the cards.
+	errPIVOnly = errors.New("agent: this agent holds the keys of PIV cards only")
+
+	// errLocked is a signature asked of a locked agent, or a lock of one.
+	errLocked = errors.New("agent: locked")
+)
+
+var _ agent.ExtendedAgent = (*session)(nil)
+
+// session is one connection's agent: the protocol's methods take no context,
+// so it carries the one its operations run under, and who is asking. Each
+// request is logged.
+type session struct {
+	a    *Agent
+	ctx  context.Context //nolint:containedctx // agent.ExtendedAgent's methods take none
+	from string          // the process at the other end
+}
+
+// request logs a request and what came of it.
+func (s *session) request(op string, err error, attrs ...any) {
+	attrs = append([]any{"op", op, "from", s.from}, attrs...)
+	if err != nil {
+		s.a.log.WarnContext(s.ctx, "request", append(attrs, "err", err)...)
+		return
+	}
+	s.a.log.InfoContext(s.ctx, "request", attrs...)
+}
+
+// List is the keys of the cards in the readers; none while locked.
+func (s *session) List() ([]*agent.Key, error) {
+	keys := s.a.keys()
+	out := make([]*agent.Key, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, &agent.Key{Format: k.public.Type(), Blob: k.public.Marshal(), Comment: k.comment})
+	}
+	s.request("list", nil, "keys", len(out))
+	return out, nil
+}
+
+func (s *session) Sign(k ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	return s.SignWithFlags(k, data, 0)
+}
+
+// SignWithFlags signs data with the card key k, as Agent.sign does.
+func (s *session) SignWithFlags(k ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
+	sig, found, err := s.a.sign(s.ctx, k, data, flags)
+	key := ssh.FingerprintSHA256(k)
+	if found != nil {
+		key = found.comment
+	}
+	attrs := []any{"key", key, "bytes", len(data)}
+	if sig != nil {
+		attrs = append(attrs, "algorithm", sig.Format)
+	}
+	s.request("sign", err, attrs...)
+	return sig, err
+}
+
+func (s *session) Add(k agent.AddedKey) error {
+	s.request("add", errPIVOnly, "comment", k.Comment)
+	return errPIVOnly
+}
+
+func (s *session) Remove(k ssh.PublicKey) error {
+	s.request("remove", errPIVOnly, "key", ssh.FingerprintSHA256(k))
+	return errPIVOnly
+}
+
+func (s *session) RemoveAll() error {
+	s.request("remove all", errPIVOnly)
+	return errPIVOnly
+}
+
+// Lock locks the agent: it offers no keys, signs nothing, and forgets every
+// PIN, until unlocked with passphrase.
+func (s *session) Lock(passphrase []byte) error {
+	err := s.a.lock(passphrase)
+	s.request("lock", err)
+	return err
+}
+
+// Unlock undoes Lock, given its passphrase. The PINs are asked for again.
+func (s *session) Unlock(passphrase []byte) error {
+	err := s.a.unlock(passphrase)
+	s.request("unlock", err)
+	return err
+}
+
+func (s *session) Signers() ([]ssh.Signer, error) { return nil, errPIVOnly }
+
+func (s *session) Extension(name string, _ []byte) ([]byte, error) {
+	s.a.log.DebugContext(s.ctx, "request", "op", "extension", "from", s.from, "extension", name, "answer", "unsupported")
+	return nil, agent.ErrExtensionUnsupported
+}
+
+func (a *Agent) lock(passphrase []byte) error {
+	h := sha256.Sum256(passphrase)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.locked != nil {
+		return errLocked
+	}
+	a.locked = h[:]
+	for _, c := range a.cards {
+		c.forgetPIN()
+	}
+	return nil
+}
+
+func (a *Agent) unlock(passphrase []byte) error {
+	h := sha256.Sum256(passphrase)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.locked == nil || subtle.ConstantTimeCompare(a.locked, h[:]) != 1 {
+		return errors.New("agent: not locked with that passphrase")
+	}
+	a.locked = nil
+	return nil
+}

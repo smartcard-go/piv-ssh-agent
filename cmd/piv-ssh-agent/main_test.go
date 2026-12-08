@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/smartcard-go/pcsc/pcsctest"
-	"github.com/urfave/cli/v3"
 	"golang.org/x/crypto/ssh"
 	sshagent "golang.org/x/crypto/ssh/agent"
 
@@ -55,34 +54,8 @@ func card(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-func execute(ctx context.Context, t *testing.T, args ...string) (string, error) {
-	t.Helper()
-	var out bytes.Buffer
-	app := newApp()
-	app.Writer, app.ErrWriter = &out, &out
-	err := app.Run(ctx, append([]string{"piv-ssh-agent"}, args...))
-	return out.String(), err
-}
-
-func TestList(t *testing.T) {
-	key := card(t)
-	out, err := execute(t.Context(), t, "list")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pub, err := ssh.NewPublicKey(&key.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := strings.TrimSuffix(string(ssh.MarshalAuthorizedKey(pub)), "\n") + " Card, 9E (card authentication), in Reader 0\n"
-	if out != want {
-		t.Errorf("list = %q, want %q", out, want)
-	}
-}
-
-func TestForegroundAgent(t *testing.T) {
+func TestAgent(t *testing.T) {
 	card(t)
-	t.Setenv("SHELL", "/bin/zsh")
 	// A short path: macOS takes 104 bytes at most for a socket's, which
 	// t.TempDir's can pass.
 	dir, err := os.MkdirTemp("", "psa") //nolint:usetesting // t.TempDir's path is too long for a socket on macOS
@@ -102,12 +75,8 @@ func TestForegroundAgent(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	var out bytes.Buffer
-	go func() {
-		app := newApp()
-		app.Writer, app.ErrWriter = &out, &bytes.Buffer{}
-		done <- app.Run(ctx, []string{"piv-ssh-agent", "-D", "-a", socket, "--pinentry", "/bin/false", "--certs", ""})
-	}()
+	t.Setenv("SSH_ASKPASS", "/bin/false")
+	go func() { done <- serve(ctx, config{socket: socket}, &bytes.Buffer{}) }()
 	var conn net.Conn
 	for range 200 {
 		var err error
@@ -151,23 +120,49 @@ func TestForegroundAgent(t *testing.T) {
 	if _, err := os.Stat(socket); !os.IsNotExist(err) {
 		t.Error("the socket outlived the agent")
 	}
-	if !strings.HasPrefix(out.String(), "SSH_AUTH_SOCK="+socket+"; export SSH_AUTH_SOCK;") {
-		t.Errorf("the environment: %q", out.String())
+}
+
+func TestTheSocketDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", dir)
+	path, err := socketPath("")
+	if err != nil || path != filepath.Join(dir, "piv-ssh-agent", "agent.sock") {
+		t.Errorf("socketPath = %q, %v", path, err)
+	}
+	if fi, err := os.Stat(filepath.Dir(path)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("its directory: %v, %v", fi, err)
+	}
+
+	home := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	t.Setenv("HOME", home)
+	if path, err := socketPath(""); err != nil || path != filepath.Join(home, ".piv-ssh-agent.sock") {
+		t.Errorf("without XDG_RUNTIME_DIR, socketPath = %q, %v", path, err)
+	}
+	if path, err := socketPath(filepath.Join(home, "s")); err != nil || path != filepath.Join(home, "s") {
+		t.Errorf("named, socketPath = %q, %v", path, err)
 	}
 }
 
-func TestEnvironmentForCsh(t *testing.T) {
-	t.Setenv("SHELL", "/bin/tcsh")
-	app := newApp()
-	if err := app.Run(t.Context(), []string{"piv-ssh-agent", "-k"}); err == nil {
-		t.Error("-k without SSH_AGENT_PID")
+func TestFlags(t *testing.T) {
+	var out bytes.Buffer
+	for _, args := range [][]string{{"-a", "/s", "-d", "-confirm"}, {"--socket", "/s", "--debug", "--confirm"}} {
+		c, err := parse(args, &out)
+		if err != nil || c != (config{socket: "/s", debug: true, confirm: true}) {
+			t.Errorf("parse(%q) = %+v, %v", args, c, err)
+		}
 	}
-	got := ""
-	app.Action = func(_ context.Context, cmd *cli.Command) error { got = environment(cmd, "/s", 7); return nil }
-	if err := app.Run(t.Context(), []string{"piv-ssh-agent"}); err != nil {
-		t.Fatal(err)
+	if _, err := parse([]string{"list"}, &out); err == nil {
+		t.Error("an argument was taken")
 	}
-	if got != "setenv SSH_AUTH_SOCK /s;\nsetenv SSH_AGENT_PID 7;\necho Agent pid 7;\n" {
-		t.Errorf("csh: %q", got)
+	if code := run([]string{"-h"}, &out, &out); code != 0 || !strings.Contains(out.String(), "usage: piv-ssh-agent") {
+		t.Errorf("-h exits %d, writing %q", code, out.String())
+	}
+	if code := run([]string{"-slots", "9a"}, &out, &out); code != 2 {
+		t.Errorf("an unknown flag exits %d", code)
+	}
+	out.Reset()
+	if code := run([]string{"-version"}, &out, &out); code != 0 || !strings.HasPrefix(out.String(), "piv-ssh-agent ") {
+		t.Errorf("-version exits %d, writing %q", code, out.String())
 	}
 }

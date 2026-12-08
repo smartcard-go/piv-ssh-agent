@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -18,59 +17,64 @@ func script(t *testing.T, name, body string) string {
 	return path
 }
 
-// fakePinentry answers as a pinentry does, logging the commands it was sent.
-func fakePinentry(t *testing.T, getpin string) (program, log string) {
-	t.Helper()
-	log = filepath.Join(t.TempDir(), "log")
-	program = script(t, "pinentry", `
-echo "OK Pleased to meet you"
-while read -r line; do
-	echo "$line" >> `+log+`
-	case "$line" in
-	GETPIN) `+getpin+` ;;
-	CONFIRM) echo "ERR 83886194 Not confirmed <Pinentry>" ;;
-	BYE) echo OK; exit 0 ;;
-	*) echo OK ;;
-	esac
-done
-`)
-	return program, log
-}
-
-func TestPinentryPIN(t *testing.T) {
-	program, log := fakePinentry(t, `echo "D 12%2534"; echo OK`)
-	pin, err := Pinentry{Program: program}.PIN(t.Context(), Request{Description: "100%\nsure", Prompt: "PIN:"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(pin) != "12%34" {
-		t.Errorf("PIN = %q", pin)
-	}
-	b, _ := os.ReadFile(log)
-	if !strings.Contains(string(b), "SETDESC 100%25%0Asure") || !strings.Contains(string(b), "SETPROMPT PIN:") {
-		t.Errorf("sent:\n%s", b)
-	}
-}
-
-func TestPinentryCanceled(t *testing.T) {
-	program, _ := fakePinentry(t, `echo "ERR 83886179 Operation cancelled <Pinentry>"`)
-	if _, err := (Pinentry{Program: program}).PIN(t.Context(), Request{}); !errors.Is(err, ErrCanceled) {
-		t.Errorf("canceled: %v", err)
-	}
-	if ok, err := (Pinentry{Program: program}).Confirm(t.Context(), Request{}); ok || err != nil {
-		t.Errorf("not confirmed: %v, %v", ok, err)
-	}
-}
-
-func TestAskpass(t *testing.T) {
+func TestAskpassPIN(t *testing.T) {
+	t.Setenv("SSH_ASKPASS_PROMPT", "confirm") // left over in the agent's environment: not passed on
+	got := filepath.Join(t.TempDir(), "question")
 	program := script(t, "askpass", `
-if [ "$SSH_ASKPASS_PROMPT" = confirm ]; then exit 1; fi
-echo 654321`)
-	pin, err := Askpass{Program: program}.PIN(t.Context(), Request{Prompt: "PIN:"})
+printf '%s' "$1" > `+got+`
+if [ -n "$SSH_ASKPASS_PROMPT" ]; then exit 1; fi
+printf '654321\r\nmore\n'`)
+	pin, err := Askpass{Program: program}.PIN(t.Context(), Request{Error: "Wrong PIN.", Description: "Enter the PIN.", Prompt: "PIN:"})
 	if err != nil || string(pin) != "654321" {
 		t.Errorf("PIN = %q, %v", pin, err)
 	}
+	if b, _ := os.ReadFile(got); string(b) != "Wrong PIN.\nEnter the PIN.\nPIN:" {
+		t.Errorf("asked %q", b)
+	}
+}
+
+func TestAskpassCanceled(t *testing.T) {
+	program := script(t, "askpass", `exit 1`)
+	if _, err := (Askpass{Program: program}).PIN(t.Context(), Request{}); !errors.Is(err, ErrCanceled) {
+		t.Errorf("PIN of a canceled prompt: %v", err)
+	}
 	if ok, err := (Askpass{Program: program}).Confirm(t.Context(), Request{}); ok || err != nil {
-		t.Errorf("Confirm = %v, %v", ok, err)
+		t.Errorf("Confirm of a canceled prompt = %v, %v", ok, err)
+	}
+}
+
+// A confirmation is yes only where the program exits 0 writing "yes" or
+// nothing: one that writes "no" and exits 0, as many do, refused.
+func TestAskpassConfirm(t *testing.T) {
+	for answer, want := range map[string]bool{"yes": true, "YES": true, "": true, "no": false, "maybe": false} {
+		program := script(t, "askpass", `
+if [ "$SSH_ASKPASS_PROMPT" != confirm ]; then exit 1; fi
+echo '`+answer+`'`)
+		if ok, err := (Askpass{Program: program}).Confirm(t.Context(), Request{}); ok != want || err != nil {
+			t.Errorf("Confirm answered %q = %v, %v; want %v", answer, ok, err, want)
+		}
+	}
+}
+
+func TestFind(t *testing.T) {
+	program := script(t, "my-askpass", `exit 0`)
+	t.Setenv("SSH_ASKPASS", program)
+	if a, err := Find(); err != nil || a.Program != program {
+		t.Errorf("Find with SSH_ASKPASS = %+v, %v", a, err)
+	}
+	t.Setenv("SSH_ASKPASS", "")
+	t.Setenv("PATH", filepath.Dir(program))
+	if a, err := Find(); err == nil {
+		t.Errorf("Find with no ssh-askpass on PATH = %+v", a)
+	}
+	if err := os.Rename(program, filepath.Join(filepath.Dir(program), "ssh-askpass")); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := Find(); err != nil || filepath.Base(a.Program) != "ssh-askpass" {
+		t.Errorf("Find of ssh-askpass on PATH = %+v, %v", a, err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if _, err := Find(); err == nil {
+		t.Error("Find with no askpass anywhere succeeded")
 	}
 }

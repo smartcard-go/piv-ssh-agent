@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/smartcard-go/pcsc"
 	"golang.org/x/crypto/ssh"
@@ -16,18 +15,21 @@ import (
 	"github.com/smartcard-go/piv-ssh-agent/internal/secret"
 )
 
+// slots are the slots whose keys are offered: PIV authentication, digital
+// signature and card authentication, those that sign.
+var slots = []piv.Slot{piv.SlotAuthentication, piv.SlotSignature, piv.SlotCardAuthentication}
+
 // card is a PIV card in a reader: the keys it offers, and its PIN once given.
 type card struct {
 	reader pcsc.Reader
 	keys   []*key
 	pinRef piv.Reference // the PIN to ask for: the primary one
 
-	asking sync.Mutex // held while the PIN is asked for: one prompt at a time
+	busy sync.Mutex // held while the card is used, or its PIN asked for: one at a time
 
-	mu    sync.Mutex
-	pin   *secret.PIN
-	timer *time.Timer
-	gone  bool
+	mu   sync.Mutex
+	pin  *secret.PIN
+	gone bool
 }
 
 // key is a key on a card, offered to SSH.
@@ -37,23 +39,22 @@ type key struct {
 	cert    *x509.Certificate
 	public  ssh.PublicKey
 	comment string
-	certs   []*ssh.Certificate // OpenSSH certificates for it
 }
 
 // load reads the card in reader: the slots' certificates, which name their
 // keys, and the PIN the cardholder is asked for.
 func (a *Agent) load(ctx context.Context, reader pcsc.Reader) (*card, error) {
 	c := &card{reader: reader}
-	_, err := onCard(ctx, reader, false, func(p *piv.Card) (struct{}, error) {
+	err := onCard(ctx, reader, false, func(p *piv.Card) error {
 		var err error
 		if c.pinRef, err = p.PrimaryPIN(ctx); err != nil {
-			return struct{}{}, err
+			return err
 		}
 		for sc, err := range p.Certificates(ctx) {
 			if err != nil {
-				return struct{}{}, err
+				return err
 			}
-			if !slices.Contains(a.opts.Slots, sc.Slot) {
+			if !slices.Contains(slots, sc.Slot) {
 				continue
 			}
 			k, err := newKey(c, sc.Slot, sc.Certificate)
@@ -63,12 +64,11 @@ func (a *Agent) load(ctx context.Context, reader pcsc.Reader) (*card, error) {
 			}
 			c.keys = append(c.keys, k)
 		}
-		return struct{}{}, nil
+		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	a.attachCertificates(ctx, c)
 	return c, nil
 }
 
@@ -96,13 +96,6 @@ func (c *card) wantsPIN() bool {
 	return slices.ContainsFunc(c.keys, func(k *key) bool { return k.slot != piv.SlotCardAuthentication })
 }
 
-// hasPIN reports whether a PIN is kept for the card.
-func (c *card) hasPIN() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.pin != nil
-}
-
 // keptPIN is a copy of the PIN kept for the card, which the caller clears, or
 // nil.
 func (c *card) keptPIN() []byte {
@@ -118,9 +111,9 @@ func (c *card) keptPIN() []byte {
 	return pin
 }
 
-// keepPIN keeps pin, which the caller clears, until the card leaves, or
-// timeout passes where it is not zero.
-func (c *card) keepPIN(pin []byte, timeout time.Duration) error {
+// keepPIN keeps pin, which the caller clears, until the card leaves or the
+// agent is locked.
+func (c *card) keepPIN(pin []byte) error {
 	s, err := secret.New(pin)
 	if err != nil {
 		return err
@@ -133,9 +126,6 @@ func (c *card) keepPIN(pin []byte, timeout time.Duration) error {
 	}
 	c.forgetPINLocked()
 	c.pin = s
-	if timeout > 0 {
-		c.timer = time.AfterFunc(timeout, c.forgetPIN)
-	}
 	return nil
 }
 
@@ -146,10 +136,6 @@ func (c *card) forgetPIN() {
 }
 
 func (c *card) forgetPINLocked() {
-	if c.timer != nil {
-		c.timer.Stop()
-		c.timer = nil
-	}
 	if c.pin != nil {
 		c.pin.Forget()
 		c.pin = nil
@@ -162,4 +148,27 @@ func (c *card) close() {
 	defer c.mu.Unlock()
 	c.gone = true
 	c.forgetPINLocked()
+}
+
+// onCard runs fn on the PIV application of the card in reader, in one
+// transaction. With reset, the card is reset after, which ends any PIN's
+// verification with fn.
+func onCard(ctx context.Context, reader pcsc.Reader, reset bool, fn func(*piv.Card) error) error {
+	var opts []pcsc.Option
+	if reset {
+		opts = append(opts, pcsc.WithCloseDisposition(pcsc.Reset))
+	}
+	conn, err := reader.Connect(ctx, opts...)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	_, err = conn.Do(ctx, func(tx *pcsc.Tx) (struct{}, error) {
+		p, err := piv.Select(ctx, tx)
+		if err != nil {
+			return struct{}{}, err
+		}
+		return struct{}{}, fn(p)
+	})
+	return err
 }
