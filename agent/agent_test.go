@@ -372,3 +372,44 @@ func TestPINTimeout(t *testing.T) {
 		t.Errorf("asked %d times: the PIN outlived its time", n)
 	}
 }
+
+// TestRequestsAreLogged is each request in the log: what was asked, of which
+// key, and what came of it.
+func TestRequestsAreLogged(t *testing.T) {
+	var log syncBuffer
+	f := newFixture(t, agent.Options{Logger: slog.New(slog.NewTextHandler(&log, nil))}, "123456")
+	eventually(t, "the keys", func() bool { return len(f.keys(t)) == 2 })
+	f.resetPIN(t)
+	if err := f.sign(t, f.keys(t)[0], 0); err != nil {
+		t.Fatal(err)
+	}
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	_ = f.client.Add(sshagent.AddedKey{PrivateKey: k, Comment: "a file's"})
+	for _, want := range []string{
+		`msg=request op=list from=unknown keys=2`,
+		`msg=request op=sign from=unknown key="A. Person, 9A (PIV authentication), in Reader 0" bytes=15`,
+		`level=WARN msg=request op=add from=unknown`,
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log lacks %q:\n%s", want, log.String())
+		}
+	}
+}
+
+// syncBuffer is a buffer the agent's goroutines may log to at once.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}

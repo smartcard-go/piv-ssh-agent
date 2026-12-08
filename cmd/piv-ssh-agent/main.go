@@ -22,6 +22,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/awnumar/memguard"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/sync/errgroup"
@@ -35,6 +36,7 @@ import (
 func main() { os.Exit(run()) }
 
 func run() int {
+	defer memguard.Purge() // the kept PINs' key, and so the PINs
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	if err := newApp().Run(ctx, os.Args); err != nil {
@@ -60,6 +62,7 @@ func newApp() *cli.Command {
 		Flags: []cli.Flag{
 			&cli.BoolFlag{Name: "foreground", Aliases: []string{"D"}, Usage: "stay in the foreground"},
 			&cli.BoolFlag{Name: "debug", Aliases: []string{"d"}, Usage: "stay in the foreground, and log the cards and signatures in detail"},
+			&cli.StringFlag{Name: "log", Usage: "write the log, each request with the process that sent it, to `FILE`, in the background too"},
 			&cli.StringFlag{Name: "socket", Aliases: []string{"a"}, Usage: "listen on the Unix socket `PATH`"},
 			&cli.BoolFlag{Name: "sh", Aliases: []string{"s"}, Usage: "write the environment as sh commands"},
 			&cli.BoolFlag{Name: "csh", Aliases: []string{"c"}, Usage: "write the environment as csh commands"},
@@ -257,7 +260,15 @@ func serve(ctx context.Context, cmd *cli.Command, socket string) error {
 	}
 	out := cmd.Root().ErrWriter
 	if cmd.Bool(daemonFlag) {
-		out = io.Discard
+		out = io.Discard // no terminal: --log names where it goes
+	}
+	if path := cmd.String("log"); path != "" {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
 	}
 	log := slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level}))
 	opts, err := options(cmd, log)

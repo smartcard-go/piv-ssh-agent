@@ -31,6 +31,7 @@ import (
 
 	"github.com/smartcard-go/piv"
 
+	"github.com/smartcard-go/piv-ssh-agent/internal/peer"
 	"github.com/smartcard-go/piv-ssh-agent/internal/prompt"
 )
 
@@ -144,9 +145,16 @@ func (a *Agent) forget(reader pcsc.Reader) {
 }
 
 // Serve speaks the agent protocol on conn until it closes. ctx bounds the
-// card operations conn asks for.
+// card operations conn asks for. Each request is logged, with the process
+// that sent it where conn is a Unix socket.
 func (a *Agent) Serve(ctx context.Context, conn io.ReadWriter) error {
-	return agent.ServeAgent(&session{a: a, ctx: ctx}, conn)
+	s := &session{a: a, ctx: ctx, from: "unknown"}
+	if uc, ok := conn.(*net.UnixConn); ok {
+		if p, err := peer.Of(uc); err == nil {
+			s.from = p.String()
+		}
+	}
+	return agent.ServeAgent(s, conn)
 }
 
 // Listen serves each connection l accepts until ctx ends, then closes l and
@@ -270,29 +278,77 @@ func (a *Agent) Unlock(passphrase []byte) error {
 }
 
 // session is one connection's agent: the protocol's methods take no context,
-// so it carries the one its operations run under.
+// so it carries the one its operations run under, and who is asking.
 type session struct {
-	a   *Agent
-	ctx context.Context //nolint:containedctx // agent.ExtendedAgent's methods take none
+	a    *Agent
+	ctx  context.Context //nolint:containedctx // agent.ExtendedAgent's methods take none
+	from string          // the process at the other end
 }
 
-func (s *session) List() ([]*agent.Key, error) { return s.a.List() }
+// request logs a request and what came of it.
+func (s *session) request(op string, err error, attrs ...any) {
+	attrs = append([]any{"op", op, "from", s.from}, attrs...)
+	if err != nil {
+		s.a.log.WarnContext(s.ctx, "request", append(attrs, "err", err)...)
+		return
+	}
+	s.a.log.InfoContext(s.ctx, "request", attrs...)
+}
+
+func (s *session) List() ([]*agent.Key, error) {
+	keys, err := s.a.List()
+	s.request("list", err, "keys", len(keys))
+	return keys, err
+}
 
 func (s *session) Sign(k ssh.PublicKey, data []byte) (*ssh.Signature, error) {
-	return s.a.Sign(s.ctx, k, data, 0)
+	return s.SignWithFlags(k, data, 0)
 }
 
 func (s *session) SignWithFlags(k ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
-	return s.a.Sign(s.ctx, k, data, flags)
+	key := ssh.FingerprintSHA256(k)
+	if found := s.a.find(k.Marshal()); found != nil {
+		key = found.comment
+	}
+	s.request("sign", nil, "key", key, "bytes", len(data))
+	sig, err := s.a.Sign(s.ctx, k, data, flags)
+	if err != nil {
+		s.request("sign", err, "key", key)
+	}
+	return sig, err
 }
 
-func (s *session) Add(agent.AddedKey) error       { return ErrPIVOnly }
-func (s *session) Remove(ssh.PublicKey) error     { return ErrPIVOnly }
-func (s *session) RemoveAll() error               { return ErrPIVOnly }
-func (s *session) Lock(passphrase []byte) error   { return s.a.Lock(passphrase) }
-func (s *session) Unlock(passphrase []byte) error { return s.a.Unlock(passphrase) }
+func (s *session) Add(k agent.AddedKey) error {
+	s.request("add", ErrPIVOnly, "comment", k.Comment)
+	return ErrPIVOnly
+}
+
+func (s *session) Remove(k ssh.PublicKey) error {
+	s.request("remove", ErrPIVOnly, "key", ssh.FingerprintSHA256(k))
+	return ErrPIVOnly
+}
+
+func (s *session) RemoveAll() error {
+	s.request("remove all", ErrPIVOnly)
+	return ErrPIVOnly
+}
+
+func (s *session) Lock(passphrase []byte) error {
+	err := s.a.Lock(passphrase)
+	s.request("lock", err)
+	return err
+}
+
+func (s *session) Unlock(passphrase []byte) error {
+	err := s.a.Unlock(passphrase)
+	s.request("unlock", err)
+	return err
+}
+
 func (s *session) Signers() ([]ssh.Signer, error) { return nil, ErrPIVOnly }
-func (s *session) Extension(string, []byte) ([]byte, error) {
+
+func (s *session) Extension(name string, _ []byte) ([]byte, error) {
+	s.a.log.DebugContext(s.ctx, "request", "op", "extension", "from", s.from, "extension", name, "answer", "unsupported")
 	return nil, agent.ErrExtensionUnsupported
 }
 

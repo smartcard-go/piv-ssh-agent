@@ -27,8 +27,8 @@ program.
   and its keys offered; a card leaving takes its keys with it. `--reader`
   narrows the readers.
 - **The PIN.** When a card that has a key wanting the PIN arrives (9A, 9C), it
-  asks for the PIN at once, checks it with the card, and keeps it, in locked
-  memory of its own, until the card leaves, the agent is locked (`ssh-add -x`),
+  asks for the PIN at once, checks it with the card, and keeps it, sealed with
+  [memguard](https://github.com/awnumar/memguard), until the card leaves, the agent is locked (`ssh-add -x`),
   or `--pin-timeout` passes. A PIN the card refuses is asked for again with the
   tries left; a kept PIN the card no longer takes, changed elsewhere, is
   forgotten and never presented again, so the agent cannot block the card.
@@ -42,6 +42,10 @@ program.
   `~/.config/piv-ssh-agent`, or `--certs DIR`, is offered with the key.
 - **Nothing else.** `ssh-add` of a key file is refused: the agent holds the
   cards' keys only.
+- **The log.** Every request is logged with the process that sent it, as the
+  socket's peer reports it: `request op=sign from="ssh (pid 4242)" key="A.
+  Person, 9A (PIV authentication), in Reader 0"`. In the foreground the log goes
+  to standard error; `--log FILE` writes it to a file, in the background too.
 
 ## Use
 
@@ -107,7 +111,8 @@ Then `systemctl --user enable --now piv-ssh-agent`, and
 |---|---|
 | `agent` | the agent: the cards, their keys, the kept PINs, the agent protocol |
 | `internal/prompt` | asking for a PIN: pinentry's Assuan protocol, or `SSH_ASKPASS` |
-| `internal/secret` | the kept PIN, in a locked page of its own |
+| `internal/secret` | the kept PIN, sealed with memguard |
+| `internal/peer` | the process at the other end of the socket |
 | `cmd/piv-ssh-agent` | the command |
 
 `GLOSSARY.md` names the agent's terms, and `docs/adr` records why it keeps
