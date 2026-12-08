@@ -20,6 +20,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The organization's CI for a Go module: see smartcard-go/.github.
+  # The organization's CI for a Go module: see smartcard-go/.github. The agent
+  # serves a Unix socket on Linux and macOS, so its tests run on Linux alone;
+  # make vet vets the macOS code there.
   ci:
     uses: smartcard-go/.github/.github/workflows/go-ci.yaml@v1.1.0
+    with:
+      test-os: '["ubuntu-latest"]'
