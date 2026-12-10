@@ -22,9 +22,11 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/smartcard-go/clikit/cobrax"
 	"github.com/smartcard-go/pcsc"
 	"golang.org/x/crypto/ssh/agent"
 
@@ -34,6 +36,16 @@ import (
 
 // Options configure an Agent.
 type Options struct {
+	// Reader restricts the agent to a single PC/SC reader matching this
+	// exact name, 0-based index, or case-insensitive substring. Empty
+	// monitors all readers.
+	Reader string
+
+	// PinnedReader locks the agent directly to an already-resolved exact
+	// PC/SC reader name, skipping ResolveReader in Run. When set, Reader
+	// is used only for logging if non-empty.
+	PinnedReader pcsc.Reader
+
 	// Prompter asks for PINs and confirmations. Without one, a key that
 	// wants the PIN cannot sign.
 	Prompter prompt.Prompter
@@ -76,11 +88,47 @@ func New(opts Options) *Agent {
 // and its PIN asked for where a key wants it; a card leaving is forgotten,
 // its PIN with it. It returns once the prompts it started have ended.
 func (a *Agent) Run(ctx context.Context) error {
+	selector := strings.TrimSpace(a.opts.Reader)
+	pinned := a.opts.PinnedReader
+	resolved := pinned != ""
+	restricted := resolved || selector != ""
+	switch {
+	case resolved:
+		if selector != "" {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+		} else {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned)
+		}
+	case selector != "":
+		var err error
+		pinned, resolved, err = ResolveReader(ctx, selector)
+		if err != nil {
+			return err
+		}
+		if resolved {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+		} else {
+			a.log.InfoContext(ctx, "waiting for reader", "selector", selector)
+		}
+	}
+
 	var prompts sync.WaitGroup
 	defer prompts.Wait()
 	for ev, err := range pcsc.Watch(ctx) {
 		if err != nil {
 			return err
+		}
+		if restricted {
+			if !resolved {
+				if !cobrax.MatchReader(string(ev.Reader), selector, -1) {
+					continue
+				}
+				pinned = ev.Reader
+				resolved = true
+				a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+			} else if ev.Reader != pinned {
+				continue
+			}
 		}
 		a.forget(ev.Reader) // whatever it held is gone, or is a new card
 		if !ev.Present() {

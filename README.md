@@ -83,7 +83,9 @@ piv key generate 9a --selfsign "CN=A. Person"
   key back. Put one there with `piv cert selfsign`.
 - **The cards.** It follows every reader through PC/SC, a built-in one and a
   YubiKey alike: a card arriving is read and its keys offered; a card leaving
-  takes its keys with it.
+  takes its keys with it. With `-r` (`--reader`), the agent pins to one
+  specific reader and ignores card insertions, removals, or readers anywhere
+  else.
 - **The PIN.** When a card that has a key wanting the PIN arrives (9A, 9C), it
   asks for the PIN at once, checks it with the card, and keeps it, sealed with
   [memguard](https://github.com/awnumar/memguard), until the card leaves or
@@ -94,7 +96,7 @@ piv key generate 9a --selfsign "CN=A. Person"
 - **The card between signatures.** It connects to a card only to sign, and
   resets it after, so that no other program on the computer finds it verified.
 - **Signatures.** RSA keys sign as `rsa-sha2-256` or `rsa-sha2-512`; the old
-  `ssh-rsa`, with SHA-1, is refused. `-confirm` asks before every signature,
+  `ssh-rsa`, with SHA-1, is refused. `--confirm` asks before every signature,
   so that a forwarded agent cannot sign unnoticed.
 - **OpenSSH certificates.** The agent offers the cards' keys alone; `ssh`
   pairs an SSH CA's certificate for one with it where `CertificateFile` in
@@ -109,19 +111,27 @@ piv key generate 9a --selfsign "CN=A. Person"
 ## Use
 
 ```
-piv-ssh-agent                     # listen on the default socket
-piv-ssh-agent -a ~/.piv-agent.sock    # or -socket
-piv-ssh-agent -d                  # or -debug: log the cards and signatures in detail
-piv-ssh-agent -confirm            # ask before every signature
-piv-ssh-agent -version            # print the version and exit
-ssh-add -L >> ~/.ssh/authorized_keys   # the cards' keys, from the running agent
-ssh-add -x                        # lock: no keys, no signatures, the PINs forgotten
-ssh-add -X                        # unlock; the PINs are asked for again
+piv-ssh-agent                         # listen on the default socket
+piv-ssh-agent -a ~/.piv-agent.sock    # or --socket
+piv-ssh-agent -r "YubiKey"            # or --reader: pin to one PC/SC reader (name, index, or substring)
+piv-ssh-agent -d                      # or --debug: log the cards and signatures in detail
+piv-ssh-agent --confirm               # ask before every signature
+piv-ssh-agent --config config.yaml    # load non-secret defaults from YAML, TOML, or JSON
+piv-ssh-agent --version               # print the version and exit
+piv-ssh-agent readers                 # list attached PC/SC readers (or --json)
+piv-ssh-agent config show             # inspect resolved flags, env, and config file (or --json)
+piv-ssh-agent completion zsh          # generate shell completions (bash, zsh, fish, powershell)
+ssh-add -L >> ~/.ssh/authorized_keys  # the cards' keys, from the running agent
+ssh-add -x                            # lock: no keys, no signatures, the PINs forgotten
+ssh-add -X                            # unlock; the PINs are asked for again
 ```
 
 The socket is `$XDG_RUNTIME_DIR/piv-ssh-agent/agent.sock`, or
 `~/.piv-ssh-agent.sock` where `XDG_RUNTIME_DIR` is not set, as on macOS,
-unless `-a` (or `-socket`) names one.
+unless `-a` (or `--socket`) names one. Non-secret defaults may also live in
+`~/.config/piv-ssh-agent/config.{yaml,toml,json}` or `PIV_SSH_AGENT_*`
+environment variables (with `PIV_READER` as a fallback for `--reader`);
+secret keys such as `pin` are rejected in config files.
 
 ### As a service
 

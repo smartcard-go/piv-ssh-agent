@@ -5,11 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"sync"
-
-	"golang.org/x/sys/unix"
 )
 
 // Terminal asks at the agent's controlling terminal, as ssh does where it is
@@ -36,23 +33,6 @@ type Terminal struct {
 type input struct {
 	line []byte
 	err  error
-}
-
-// OpenTerminal is the controlling terminal, /dev/tty, where the agent has
-// one: it runs in a terminal, not under systemd or launchd.
-func OpenTerminal() (*Terminal, error) {
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	fd := int(f.Fd())
-	if _, err := unix.IoctlGetTermios(fd, getTermios); err != nil {
-		_ = f.Close()
-		return nil, errors.New("prompt: /dev/tty is not a terminal")
-	}
-	t := newTerminal(f, f, fd)
-	t.closer = f
-	return t, nil
 }
 
 // Close releases the underlying terminal file descriptor and stops the reading
@@ -174,20 +154,10 @@ func (t *Terminal) read(ctx context.Context) ([]byte, error) {
 func (t *Terminal) settle(echo bool) (restore func(), err error) {
 	restore = func() {}
 	if t.fd >= 0 {
-		old, err := unix.IoctlGetTermios(t.fd, getTermios)
+		restore, err = settleTermios(t.fd, echo)
 		if err != nil {
 			return nil, err
 		}
-		set := *old
-		if !echo {
-			set.Lflag &^= unix.ECHO
-			set.Lflag |= unix.ICANON | unix.ISIG
-			set.Iflag |= unix.ICRNL
-		}
-		if err := unix.IoctlSetTermios(t.fd, setTermiosFlush, &set); err != nil {
-			return nil, err
-		}
-		restore = func() { _ = unix.IoctlSetTermios(t.fd, setTermios, old) }
 	}
 	for {
 		select {
