@@ -23,10 +23,13 @@ import (
 // or as its card leaves, without leaving a read behind to swallow the next
 // answer.
 type Terminal struct {
-	mu    sync.Mutex // one question at a time
-	w     io.Writer
-	fd    int        // the terminal's descriptor, for its echo and input queue; -1 for none
-	lines chan input // from the reading goroutine
+	mu        sync.Mutex // one question at a time
+	w         io.Writer
+	fd        int        // the terminal's descriptor, for its echo and input queue; -1 for none
+	lines     chan input // from the reading goroutine
+	closer    io.Closer
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // input is a line read from the terminal, its newline cut, or why none was.
@@ -47,7 +50,20 @@ func OpenTerminal() (*Terminal, error) {
 		_ = f.Close()
 		return nil, errors.New("prompt: /dev/tty is not a terminal")
 	}
-	return newTerminal(f, f, fd), nil
+	t := newTerminal(f, f, fd)
+	t.closer = f
+	return t, nil
+}
+
+// Close releases the underlying terminal file descriptor and stops the reading
+// goroutine. It is safe to call more than once.
+func (t *Terminal) Close() error {
+	t.closeOnce.Do(func() {
+		if t.closer != nil {
+			t.closeErr = t.closer.Close()
+		}
+	})
+	return t.closeErr
 }
 
 // newTerminal is a Terminal reading r and writing w, and starts its reading

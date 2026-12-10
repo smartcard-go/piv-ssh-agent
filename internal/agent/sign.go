@@ -64,7 +64,7 @@ func (a *Agent) sign(ctx context.Context, public ssh.PublicKey, data []byte, fla
 				return err
 			}
 			if b != nil {
-				if err := p.Verify(ctx, k.card.pinRef, b); err != nil {
+				if err := p.VerifyPIN(ctx, k.card.pinRef, b); err != nil {
 					return err
 				}
 			}

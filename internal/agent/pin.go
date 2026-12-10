@@ -33,7 +33,7 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 			return err
 		}
 		defer clear(b)
-		return onCard(ctx, c.reader, true, func(p *piv.Card) error { return p.Verify(ctx, c.pinRef, b) })
+		return onCard(ctx, c.reader, true, func(p *piv.Card) error { return p.VerifyPIN(ctx, c.pinRef, b) })
 	})
 	if err != nil && !errors.Is(err, prompt.ErrCanceled) && !errors.Is(err, errCardLeft) && !errors.Is(err, errLocked) {
 		a.log.WarnContext(ctx, "asking for the PIN", "reader", c.reader, "err", err)
@@ -156,7 +156,7 @@ func refusal(err error) (why string, blocked bool) {
 	if errors.Is(err, piv.ErrReferenceData) {
 		return "A PIN is 6 to 8 digits.", false // the card was not asked: no try spent
 	}
-	r, ok := piv.RefusalOf(err)
+	r, ok := piv.VerificationStatusOf(err)
 	switch {
 	case !ok:
 		return "", false

@@ -185,11 +185,7 @@ func onCard(ctx context.Context, reader pcsc.Reader, reset bool, fn func(*piv.Ca
 		return err
 	}
 	defer conn.Close()
-	_, err = conn.Do(ctx, func(tx *pcsc.Tx) (struct{}, error) {
-		p, err := piv.Select(ctx, tx)
-		if err != nil {
-			return struct{}{}, err
-		}
+	_, err = piv.Do(ctx, conn, func(p *piv.Card) (struct{}, error) {
 		return struct{}{}, fn(p)
 	})
 	return err

@@ -113,6 +113,9 @@ func serve(ctx context.Context, c config, stderr io.Writer) error {
 		log.WarnContext(ctx, "no way to ask for a PIN: keys that want one will not sign", "err", err)
 	} else {
 		opts.Prompter = p
+		if c, ok := p.(io.Closer); ok {
+			defer func() { _ = c.Close() }()
+		}
 	}
 	ls, err := listeners(ctx, c.socket, log)
 	if err != nil {
