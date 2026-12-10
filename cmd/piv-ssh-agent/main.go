@@ -155,7 +155,9 @@ func listeners(ctx context.Context, named string, log *slog.Logger) ([]net.Liste
 		return nil, fmt.Errorf("an agent already listens on %s", socket)
 	}
 	_ = os.Remove(socket) // a stale one
+	oldMask := syscall.Umask(0o177)
 	l, err := (&net.ListenConfig{}).Listen(ctx, "unix", socket)
+	syscall.Umask(oldMask)
 	if err != nil {
 		return nil, err
 	}

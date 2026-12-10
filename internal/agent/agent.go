@@ -48,15 +48,23 @@ type Agent struct {
 	opts Options
 	log  *slog.Logger
 
-	mu     sync.Mutex
-	cards  map[pcsc.Reader]*card
-	locked []byte // the hash of the lock's passphrase; nil when unlocked
+	mu        sync.Mutex
+	cards     map[pcsc.Reader]*card
+	locked    []byte // the hash of the lock's passphrase; nil when unlocked
+	lockEpoch uint64 // incremented on every lock
+	nextOp    uint64
+	onLock    map[uint64]context.CancelFunc
 }
 
 // New is an agent with no cards yet: Run finds them.
 func New(opts Options) *Agent {
 	log := cmp.Or(opts.Logger, slog.Default())
-	return &Agent{opts: opts, log: log, cards: make(map[pcsc.Reader]*card)}
+	return &Agent{
+		opts:   opts,
+		log:    log,
+		cards:  make(map[pcsc.Reader]*card),
+		onLock: make(map[uint64]context.CancelFunc),
+	}
 }
 
 // Run follows the readers' cards until ctx ends: a PIV card arriving is read,
@@ -78,7 +86,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		a.log.InfoContext(ctx, "card arrived", "reader", ev.Reader, "keys", len(c.keys))
-		if c.wantsPIN() && a.opts.Prompter != nil {
+		if c.wantsPIN() && a.opts.Prompter != nil && !a.isLocked() {
 			prompts.Go(func() { a.askPIN(ctx, c) })
 		}
 	}

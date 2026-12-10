@@ -110,9 +110,10 @@ piv key generate 9a --selfsign "CN=A. Person"
 
 ```
 piv-ssh-agent                     # listen on the default socket
-piv-ssh-agent -a ~/.piv-agent.sock
-piv-ssh-agent -d                  # log the cards and signatures in detail
+piv-ssh-agent -a ~/.piv-agent.sock    # or -socket
+piv-ssh-agent -d                  # or -debug: log the cards and signatures in detail
 piv-ssh-agent -confirm            # ask before every signature
+piv-ssh-agent -version            # print the version and exit
 ssh-add -L >> ~/.ssh/authorized_keys   # the cards' keys, from the running agent
 ssh-add -x                        # lock: no keys, no signatures, the PINs forgotten
 ssh-add -X                        # unlock; the PINs are asked for again
@@ -120,7 +121,7 @@ ssh-add -X                        # unlock; the PINs are asked for again
 
 The socket is `$XDG_RUNTIME_DIR/piv-ssh-agent/agent.sock`, or
 `~/.piv-ssh-agent.sock` where `XDG_RUNTIME_DIR` is not set, as on macOS,
-unless `-a` names one.
+unless `-a` (or `-socket`) names one.
 
 ### As a service
 

@@ -114,22 +114,32 @@ func (c *card) keptPIN() []byte {
 	return pin
 }
 
-// keepPIN keeps pin, which the caller clears, until the card leaves or the
-// agent is locked.
-func (c *card) keepPIN(pin []byte) error {
+// keepPIN keeps pin on c until the card leaves or the agent is locked,
+// refusing to store it if the agent was locked during or since epoch.
+func (a *Agent) keepPIN(c *card, epoch uint64, pin []byte) error {
 	s, err := secret.New(pin)
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.locked != nil || a.lockEpoch != epoch {
+		s.Forget()
+		return errLocked
+	}
+	c.setPIN(s)
+	return nil
+}
+
+func (c *card) setPIN(s *secret.PIN) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.gone {
 		s.Forget()
-		return nil
+		return
 	}
 	c.forgetPINLocked()
 	c.pin = s
-	return nil
 }
 
 func (c *card) forgetPIN() {

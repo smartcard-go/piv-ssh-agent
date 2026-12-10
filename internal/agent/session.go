@@ -110,13 +110,20 @@ func (s *session) Extension(name string, _ []byte) ([]byte, error) {
 func (a *Agent) lock(passphrase []byte) error {
 	h := sha256.Sum256(passphrase)
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.locked != nil {
+		a.mu.Unlock()
 		return errLocked
 	}
 	a.locked = h[:]
+	a.lockEpoch++
+	cancels := a.onLock
+	a.onLock = make(map[uint64]context.CancelFunc)
 	for _, c := range a.cards {
 		c.forgetPIN()
+	}
+	a.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
 	}
 	return nil
 }
@@ -130,4 +137,33 @@ func (a *Agent) unlock(passphrase []byte) error {
 	}
 	a.locked = nil
 	return nil
+}
+
+// whileUnlocked returns a context derived from ctx that is canceled if the
+// agent is locked, along with the current lock epoch. It fails with errLocked
+// if the agent is already locked.
+func (a *Agent) whileUnlocked(ctx context.Context) (context.Context, uint64, func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.locked != nil {
+		return nil, 0, nil, errLocked
+	}
+	epoch := a.lockEpoch
+	opCtx, cancel := context.WithCancel(ctx)
+	a.nextOp++
+	id := a.nextOp
+	a.onLock[id] = cancel
+	stop := func() {
+		a.mu.Lock()
+		delete(a.onLock, id)
+		a.mu.Unlock()
+		cancel()
+	}
+	return opCtx, epoch, stop, nil
+}
+
+func (a *Agent) lockedSince(epoch uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.locked != nil || a.lockEpoch != epoch
 }
