@@ -64,4 +64,7 @@ func TestOfUnixSocket(t *testing.T) {
 	if proc.PID != os.Getpid() {
 		t.Errorf("PID = %d, want %d", proc.PID, os.Getpid())
 	}
+	if !proc.HasUID || proc.UID != os.Geteuid() {
+		t.Errorf("UID = (%d, %v), want (%d, true)", proc.UID, proc.HasUID, os.Geteuid())
+	}
 }

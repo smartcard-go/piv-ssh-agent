@@ -33,7 +33,14 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 			return err
 		}
 		defer clear(b)
-		return onCard(ctx, c.reader, true, func(p *piv.Card) error { return p.VerifyPIN(ctx, c.pinRef, b) })
+		return onCard(ctx, c.reader, true, func(p *piv.Card) error {
+			if len(c.keys) > 0 {
+				if err := verifyCard(ctx, p, c.keys[0].slot, c.keys[0].cert); err != nil {
+					return err
+				}
+			}
+			return p.VerifyPIN(ctx, c.pinRef, b)
+		})
 	})
 	if err != nil && !errors.Is(err, prompt.ErrCanceled) && !errors.Is(err, errCardLeft) && !errors.Is(err, errLocked) {
 		a.log.WarnContext(ctx, "asking for the PIN", "reader", c.reader, "err", err)
@@ -103,7 +110,7 @@ func (a *Agent) promptPIN(ctx context.Context, c *card, why string) ([]byte, err
 		name = "Global PIN"
 	}
 	return a.opts.Prompter.PIN(ctx, prompt.Request{
-		Description: fmt.Sprintf("Enter the %s of the PIV card in %s, for SSH.", name, c.reader),
+		Description: fmt.Sprintf("Enter the %s of the PIV card in %s, for SSH.", name, sanitizeText(string(c.reader))),
 		Prompt:      name + ":",
 		Error:       why,
 	})

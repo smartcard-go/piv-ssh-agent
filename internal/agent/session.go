@@ -1,13 +1,23 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/pbkdf2"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+)
+
+const (
+	lockPBKDF2Iters = 210_000
+	lockSaltSize    = 16
+	unlockGrace     = 3
 )
 
 var (
@@ -108,13 +118,30 @@ func (s *session) Extension(name string, _ []byte) ([]byte, error) {
 }
 
 func (a *Agent) lock(passphrase []byte) error {
-	h := sha256.Sum256(passphrase)
+	defer clear(passphrase)
+	if a.isLocked() {
+		return errLocked
+	}
+	salt := make([]byte, lockSaltSize)
+	if _, err := rand.Read(salt); err != nil {
+		return err
+	}
+	h, err := pbkdf2.Key(sha256.New, string(passphrase), salt, lockPBKDF2Iters, sha256.Size)
+	if err != nil {
+		clear(salt)
+		return err
+	}
 	a.mu.Lock()
 	if a.locked != nil {
 		a.mu.Unlock()
+		clear(h)
+		clear(salt)
 		return errLocked
 	}
-	a.locked = h[:]
+	a.locked = h
+	a.lockSalt = salt
+	a.unlockFails = 0
+	a.unlockBlockedUntil = time.Time{}
 	a.lockEpoch++
 	cancels := a.onLock
 	a.onLock = make(map[uint64]context.CancelFunc)
@@ -129,13 +156,46 @@ func (a *Agent) lock(passphrase []byte) error {
 }
 
 func (a *Agent) unlock(passphrase []byte) error {
-	h := sha256.Sum256(passphrase)
+	defer clear(passphrase)
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.locked == nil || subtle.ConstantTimeCompare(a.locked, h[:]) != 1 {
+	if a.locked == nil {
+		a.mu.Unlock()
 		return errors.New("agent: not locked with that passphrase")
 	}
+	if time.Now().Before(a.unlockBlockedUntil) {
+		a.mu.Unlock()
+		return errors.New("agent: too many failed unlock attempts; try again later")
+	}
+	salt := bytes.Clone(a.lockSalt)
+	a.mu.Unlock()
+	defer clear(salt)
+
+	h, err := pbkdf2.Key(sha256.New, string(passphrase), salt, lockPBKDF2Iters, sha256.Size)
+	if err != nil {
+		return err
+	}
+	defer clear(h)
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.locked == nil || !bytes.Equal(a.lockSalt, salt) {
+		return errors.New("agent: not locked with that passphrase")
+	}
+	if subtle.ConstantTimeCompare(a.locked, h) != 1 {
+		a.unlockFails++
+		if a.unlockFails >= unlockGrace {
+			shift := min(a.unlockFails-unlockGrace, 7)
+			delay := min(250*time.Millisecond<<shift, 30*time.Second)
+			a.unlockBlockedUntil = time.Now().Add(delay)
+		}
+		return errors.New("agent: not locked with that passphrase")
+	}
+	clear(a.locked)
+	clear(a.lockSalt)
 	a.locked = nil
+	a.lockSalt = nil
+	a.unlockFails = 0
+	a.unlockBlockedUntil = time.Time{}
 	return nil
 }
 

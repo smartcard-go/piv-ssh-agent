@@ -6,11 +6,15 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
+	"log/slog"
+	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/smartcard-go/pcsc"
 	"github.com/smartcard-go/pcsc/pcsctest"
+	sshagent "golang.org/x/crypto/ssh/agent"
 
 	"github.com/smartcard-go/piv"
 	"github.com/smartcard-go/piv/pivtest"
@@ -164,5 +168,123 @@ func TestSignPromptsWithoutHoldingCard(t *testing.T) {
 	close(bp.release)
 	if err := <-signDone; err != nil {
 		t.Fatalf("sign failed: %v", err)
+	}
+}
+
+type confirmWaiter struct {
+	asked chan struct{}
+	ended chan error
+}
+
+func (c *confirmWaiter) PIN(context.Context, prompt.Request) ([]byte, error) {
+	return []byte("123456"), nil
+}
+
+func (c *confirmWaiter) Confirm(ctx context.Context, _ prompt.Request) (bool, error) {
+	c.asked <- struct{}{}
+	<-ctx.Done()
+	c.ended <- ctx.Err()
+	return false, ctx.Err()
+}
+
+// TestLockCancelsActiveConfirmation verifies that locking the agent cancels an
+// in-flight signature confirmation prompt.
+func TestLockCancelsActiveConfirmation(t *testing.T) {
+	cw := &confirmWaiter{asked: make(chan struct{}, 1), ended: make(chan error, 1)}
+	f := newFixture(t, agent.Options{Prompter: cw, Confirm: true})
+	eventually(t, "keys", func() bool { return len(f.keys(t)) == 2 })
+	keys := f.keys(t)
+
+	signErr := make(chan error, 1)
+	go func() {
+		signErr <- f.sign(t, keys[0], 0)
+	}()
+
+	select {
+	case <-cw.asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirm prompt was not invoked")
+	}
+
+	// Send Lock on a second connection (just as `ssh-add -x` connects separately)
+	// because a single agent connection serves requests sequentially.
+	lockServer, lockConn := net.Pipe()
+	t.Cleanup(func() { _ = lockConn.Close(); _ = lockServer.Close() })
+	go func() { _ = f.agent.Serve(t.Context(), lockServer) }()
+	lockClient := sshagent.NewClient(lockConn)
+
+	if err := lockClient.Lock([]byte("secret")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-cw.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("confirm prompt ended with %v, want context.Canceled", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("confirm prompt outlived Lock")
+	}
+	if err := <-signErr; err == nil {
+		t.Error("sign succeeded after Lock canceled confirmation")
+	}
+}
+
+// TestUnlockBackoff verifies that repeated failed unlock attempts trigger
+// backoff so immediate subsequent attempts are rejected.
+func TestUnlockBackoff(t *testing.T) {
+	f := newFixture(t, agent.Options{}, "123456")
+	eventually(t, "keys", func() bool { return len(f.keys(t)) == 2 })
+	if err := f.client.Lock([]byte("correct-pass")); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := f.client.Unlock([]byte("wrong-pass")); err == nil {
+			t.Fatal("unlocked with wrong passphrase")
+		}
+	}
+	// Immediately after the 3rd failure, backoff rejects even the right passphrase.
+	if err := f.client.Unlock([]byte("correct-pass")); err == nil {
+		t.Fatal("expected unlock to be rate-limited immediately after 3 failures")
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := f.client.Unlock([]byte("correct-pass")); err != nil {
+		t.Fatalf("unlock after backoff elapsed failed: %v", err)
+	}
+}
+
+// TestSanitizedKeyComments verifies that control characters and Unicode bidi
+// overrides in certificate subjects and reader names are stripped.
+func TestSanitizedKeyComments(t *testing.T) {
+	svc := pcsctest.Use(t)
+	card := pivtest.NewCard()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evilCN := "Alice\x1b[31m\r\n\u202eEvil"
+	card.SetKey(piv.SlotCardAuthentication, k)
+	card.SetCertificate(piv.SlotCardAuthentication, selfSigned(t, k, evilCN))
+	evilReader := "Reader\x1b[2J\u20660"
+	svc.AddReader(pcsc.Reader(evilReader), &pcsctest.Card{ATR: "\x3B\xFD", Respond: card.Respond})
+
+	a := agent.New(agent.Options{Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(a.Close)
+	go func() { _ = a.Run(t.Context()) }()
+	server, conn := net.Pipe()
+	t.Cleanup(func() { _ = conn.Close(); _ = server.Close() })
+	go func() { _ = a.Serve(t.Context(), server) }()
+	client := sshagent.NewClient(conn)
+
+	eventually(t, "sanitized key", func() bool {
+		keys, err := client.List()
+		return err == nil && len(keys) == 1
+	})
+	keys, err := client.List()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("List = %v, %v", keys, err)
+	}
+	c := keys[0].Comment
+	if strings.ContainsAny(c, "\x1b\r\n\u202e\u2066") {
+		t.Errorf("comment contains unsanitized control/bidi chars: %q", c)
 	}
 }

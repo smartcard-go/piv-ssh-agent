@@ -33,9 +33,11 @@ var errCardChanged = errors.New("agent: the card in the reader changed")
 // so the card is not held while the person types. It reports the key asked
 // for, where the agent has it.
 func (a *Agent) sign(ctx context.Context, public ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, *key, error) {
-	if a.isLocked() {
-		return nil, nil, errLocked
+	unlocked, epoch, stopUnlock, err := a.whileUnlocked(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer stopUnlock()
 	k := a.find(public.Marshal())
 	if k == nil {
 		return nil, nil, errors.New("agent: no card holds that key")
@@ -45,12 +47,18 @@ func (a *Agent) sign(ctx context.Context, public ssh.PublicKey, data []byte, fla
 		return nil, k, err
 	}
 	if a.opts.Confirm {
-		if err := a.confirm(ctx, k); err != nil {
+		if err := a.confirm(unlocked, k); err != nil {
+			if a.lockedSince(epoch) {
+				return nil, k, errLocked
+			}
 			return nil, k, err
+		}
+		if a.lockedSince(epoch) {
+			return nil, k, errLocked
 		}
 	}
 	var sig *ssh.Signature
-	err = a.withPIN(ctx, k.card, func(ctx context.Context, pin pinFunc) error {
+	err = a.withPIN(unlocked, k.card, func(ctx context.Context, pin pinFunc) error {
 		var b []byte
 		if k.slot != piv.SlotCardAuthentication {
 			var err error

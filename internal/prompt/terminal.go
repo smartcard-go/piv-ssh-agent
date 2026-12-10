@@ -74,6 +74,8 @@ func newTerminal(r io.Reader, w io.Writer, fd int) *Terminal {
 	return t
 }
 
+const maxTerminalLine = 256
+
 // readLines reads the terminal's lines, and hands each to t.lines. It reads
 // a byte at a time, so that it holds no more than the line it is on: the
 // rest stays in the terminal's input queue, for settle to discard.
@@ -81,6 +83,7 @@ func newTerminal(r io.Reader, w io.Writer, fd int) *Terminal {
 // of any other input, or an error, it stops.
 func (t *Terminal) readLines(r io.Reader) {
 	line := make([]byte, 0, 64)
+	defer func() { clear(line) }()
 	var b [1]byte
 	for {
 		n, err := r.Read(b[:])
@@ -89,7 +92,9 @@ func (t *Terminal) readLines(r io.Reader) {
 			t.lines <- input{line: bytes.TrimRight(line, "\r")}
 			line = make([]byte, 0, 64)
 		case n == 1:
-			line = append(line, b[0])
+			if len(line) < maxTerminalLine {
+				line = append(line, b[0])
+			}
 		case len(line) > 0 && errors.Is(err, io.EOF): // Ctrl-D after some of a line
 			t.lines <- input{line: line}
 			line = make([]byte, 0, 64)

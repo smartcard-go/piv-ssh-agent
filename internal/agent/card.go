@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"github.com/smartcard-go/pcsc"
@@ -89,8 +90,24 @@ func newKey(c *card, s piv.Slot, cert *x509.Certificate) (*key, error) {
 		slot:    s,
 		cert:    cert,
 		public:  public,
-		comment: fmt.Sprintf("%s, %s, in %s", who, s, c.reader),
+		comment: fmt.Sprintf("%s, %s, in %s", sanitizeText(who), s, sanitizeText(string(c.reader))),
 	}, nil
+}
+
+// sanitizeText removes terminal control characters and Unicode bidi overrides
+// from untrusted card or reader strings before displaying them in prompts or
+// SSH key comments.
+func sanitizeText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
+			return -1
+		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+			return -1
+		default:
+			return r
+		}
+	}, s)
 }
 
 // wantsPIN reports whether a key of the card needs the PIN to sign: all but
@@ -178,7 +195,7 @@ func (c *card) whilePresent(ctx context.Context) (context.Context, context.Cance
 func onCard(ctx context.Context, reader pcsc.Reader, reset bool, fn func(*piv.Card) error) error {
 	var opts []pcsc.Option
 	if reset {
-		opts = append(opts, pcsc.WithCloseDisposition(pcsc.Reset))
+		opts = append(opts, pcsc.WithEndDisposition(pcsc.Reset), pcsc.WithCloseDisposition(pcsc.Reset))
 	}
 	conn, err := reader.Connect(ctx, opts...)
 	if err != nil {

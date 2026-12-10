@@ -8,12 +8,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func peerPID(fd int) (int, error) {
+func peerCred(fd int) (pid, uid int, hasUID bool, err error) {
 	cred, err := unix.GetsockoptUcred(fd, unix.SOL_SOCKET, unix.SO_PEERCRED)
 	if err != nil {
-		return 0, err
+		return 0, 0, false, err
 	}
-	return int(cred.Pid), nil
+	return int(cred.Pid), int(cred.Uid), true, nil
 }
 
 func name(pid int) string {

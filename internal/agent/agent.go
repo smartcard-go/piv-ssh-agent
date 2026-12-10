@@ -20,8 +20,10 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/smartcard-go/pcsc"
 	"golang.org/x/crypto/ssh/agent"
@@ -48,12 +50,15 @@ type Agent struct {
 	opts Options
 	log  *slog.Logger
 
-	mu        sync.Mutex
-	cards     map[pcsc.Reader]*card
-	locked    []byte // the hash of the lock's passphrase; nil when unlocked
-	lockEpoch uint64 // incremented on every lock
-	nextOp    uint64
-	onLock    map[uint64]context.CancelFunc
+	mu                 sync.Mutex
+	cards              map[pcsc.Reader]*card
+	locked             []byte // PBKDF2-SHA256 digest of the lock passphrase; nil when unlocked
+	lockSalt           []byte // per-lock random salt
+	unlockFails        int
+	unlockBlockedUntil time.Time
+	lockEpoch          uint64 // incremented on every lock
+	nextOp             uint64
+	onLock             map[uint64]context.CancelFunc
 }
 
 // New is an agent with no cards yet: Run finds them.
@@ -126,6 +131,10 @@ func (a *Agent) Serve(ctx context.Context, conn io.ReadWriter) error {
 	s := &session{a: a, ctx: ctx, from: "unknown"}
 	if uc, ok := conn.(*net.UnixConn); ok {
 		if p, err := peer.Of(uc); err == nil {
+			if p.HasUID && p.UID != os.Geteuid() {
+				a.log.WarnContext(ctx, "refusing Unix peer with mismatched UID", "peer", p.String(), "uid", p.UID, "want", os.Geteuid())
+				return errors.New("agent: peer UID mismatch")
+			}
 			s.from = p.String()
 		}
 	}

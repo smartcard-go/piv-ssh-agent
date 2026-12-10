@@ -166,3 +166,19 @@ func TestFlags(t *testing.T) {
 		t.Errorf("-version exits %d, writing %q", code, out.String())
 	}
 }
+
+func TestRefusesToRemoveNonSocketFile(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "important.txt")
+	if err := os.WriteFile(target, []byte("keep me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if code := run([]string{"-a", target}, &out, &out); code == 0 {
+		t.Fatalf("expected failure when -a points to regular file, got exit 0")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "keep me" {
+		t.Fatalf("regular file at -a path was modified or deleted: %q, %v", got, err)
+	}
+}
