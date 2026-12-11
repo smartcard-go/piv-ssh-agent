@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/awnumar/memguard v0.23.0
-	github.com/smartcard-go/clikit v0.0.0-20261210141921-bbad6896b755
+	github.com/smartcard-go/clikit v0.0.0-20261211094228-284ea82229ea
 	github.com/smartcard-go/pcsc v0.0.3-0.20261210092439-16830a802d00
 	github.com/smartcard-go/piv v0.0.7-0.20261210151125-c6044ce14066
 	github.com/spf13/cobra v1.10.2

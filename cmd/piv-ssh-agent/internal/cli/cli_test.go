@@ -8,7 +8,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"errors"
 	"math/big"
 	"net"
@@ -336,6 +335,20 @@ func TestHelpVersionAndUnknownFlags(t *testing.T) {
 	}
 }
 
+func parseSheetRows(out string) map[string]string {
+	rows := map[string]string{}
+	for line := range strings.SplitSeq(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if idx := strings.Index(line, "  "); idx > 0 {
+			rows[strings.TrimSpace(line[:idx])] = strings.TrimSpace(line[idx:])
+		}
+	}
+	return rows
+}
+
 func TestReadersCommand(t *testing.T) {
 	t.Run("no readers", func(t *testing.T) {
 		isolateEnv(t)
@@ -348,21 +361,9 @@ func TestReadersCommand(t *testing.T) {
 		if strings.TrimSpace(out.String()) != "no readers attached" {
 			t.Errorf("output = %q, want %q", out.String(), "no readers attached")
 		}
-
-		a, out, errOut = newTestApp()
-		if code := a.Run(t.Context(), []string{"readers", "--json"}); code != 0 {
-			t.Fatalf("readers --json exit %d: %s", code, errOut.String())
-		}
-		var rows []ReaderJSON
-		if err := json.Unmarshal([]byte(out.String()), &rows); err != nil {
-			t.Fatalf("unmarshal json: %v (output=%q)", err, out.String())
-		}
-		if len(rows) != 0 {
-			t.Errorf("rows = %+v, want empty", rows)
-		}
 	})
 
-	t.Run("multiple readers table and json", func(t *testing.T) {
+	t.Run("multiple readers table", func(t *testing.T) {
 		isolateEnv(t)
 		svc := pcsctest.Use(t)
 		svc.AddReader("Yubico YubiKey 00 00", nil)
@@ -378,18 +379,6 @@ func TestReadersCommand(t *testing.T) {
 				t.Errorf("readers table missing %q:\n%s", want, got)
 			}
 		}
-
-		a, out, errOut = newTestApp()
-		if code := a.Run(t.Context(), []string{"readers", "--json"}); code != 0 {
-			t.Fatalf("readers --json exit %d: %s", code, errOut.String())
-		}
-		var rows []ReaderJSON
-		if err := json.Unmarshal([]byte(out.String()), &rows); err != nil {
-			t.Fatalf("unmarshal json: %v", err)
-		}
-		if len(rows) != 2 || rows[0].Reader != "Yubico YubiKey 00 00" || rows[1].Reader != "Built-in Smartcard Reader" {
-			t.Errorf("unexpected JSON rows: %+v", rows)
-		}
 	})
 }
 
@@ -397,25 +386,12 @@ func TestConfigPrecedenceAndSecretRejection(t *testing.T) {
 	t.Run("defaults", func(t *testing.T) {
 		isolateEnv(t)
 		a, out, errOut := newTestApp()
-		if code := a.Run(t.Context(), []string{"config", "show", "--json"}); code != 0 {
-			t.Fatalf("config show --json exit %d: %s", code, errOut.String())
-		}
-		var cfg ResolvedConfigJSON
-		if err := json.Unmarshal([]byte(out.String()), &cfg); err != nil {
-			t.Fatalf("unmarshal: %v", err)
-		}
-		if cfg != (ResolvedConfigJSON{}) {
-			t.Errorf("default config = %+v, want zero", cfg)
-		}
-
-		a, out, errOut = newTestApp()
 		if code := a.Run(t.Context(), []string{"config", "show"}); code != 0 {
 			t.Fatalf("config show exit %d: %s", code, errOut.String())
 		}
-		for _, want := range []string{"Config file", "(none)", "Reader", "(all)", "Socket", "Debug", "false", "Confirm"} {
-			if !strings.Contains(out.String(), want) {
-				t.Errorf("config show table missing %q:\n%s", want, out.String())
-			}
+		rows := parseSheetRows(out.String())
+		if rows["Config file"] != "(none)" || rows["Reader"] != "(all)" || rows["Debug"] != "false" || rows["Confirm"] != "false" || rows["Socket"] == "" {
+			t.Errorf("unexpected default config rows: %+v\nraw:\n%s", rows, out.String())
 		}
 	})
 
@@ -431,31 +407,27 @@ func TestConfigPrecedenceAndSecretRejection(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		readCfg := func(args ...string) ResolvedConfigJSON {
+		readCfg := func(args ...string) map[string]string {
 			t.Helper()
 			a, out, errOut := newTestApp()
-			full := append(args, "config", "show", "--json")
+			full := append(args, "config", "show")
 			if code := a.Run(t.Context(), full); code != 0 {
 				t.Fatalf("args %q exit %d: %s", full, code, errOut.String())
 			}
-			var cfg ResolvedConfigJSON
-			if err := json.Unmarshal([]byte(out.String()), &cfg); err != nil {
-				t.Fatalf("unmarshal: %v", err)
-			}
-			return cfg
+			return parseSheetRows(out.String())
 		}
 
 		// 1. YAML config overrides defaults.
 		got := readCfg()
-		if got.ConfigFile != cfgPath || got.Reader != "FromYAML" || got.Socket != "/tmp/yaml.sock" || !got.Debug || !got.Confirm {
+		if got["Config file"] != cfgPath || got["Reader"] != "FromYAML" || got["Socket"] != "/tmp/yaml.sock" || got["Debug"] != "true" || got["Confirm"] != "true" {
 			t.Errorf("from YAML = %+v", got)
 		}
 
 		// 2. PIV_READER overrides YAML config reader.
 		t.Setenv("PIV_READER", "FromPIVReader")
 		got = readCfg()
-		if got.Reader != "FromPIVReader" {
-			t.Errorf("PIV_READER should override YAML: got %q, want FromPIVReader", got.Reader)
+		if got["Reader"] != "FromPIVReader" {
+			t.Errorf("PIV_READER should override YAML: got %q, want FromPIVReader", got["Reader"])
 		}
 
 		// 3. PIV_SSH_AGENT_* overrides PIV_READER and YAML.
@@ -463,13 +435,13 @@ func TestConfigPrecedenceAndSecretRejection(t *testing.T) {
 		t.Setenv("PIV_SSH_AGENT_SOCKET", "/tmp/env.sock")
 		t.Setenv("PIV_SSH_AGENT_DEBUG", "false")
 		got = readCfg()
-		if got.Reader != "FromAgentEnv" || got.Socket != "/tmp/env.sock" || got.Debug {
+		if got["Reader"] != "FromAgentEnv" || got["Socket"] != "/tmp/env.sock" || got["Debug"] != "false" {
 			t.Errorf("PIV_SSH_AGENT_* override failed: %+v", got)
 		}
 
 		// 4. Explicit CLI flags override everything.
 		got = readCfg("-r", "FromFlag", "-a", "/tmp/flag.sock", "-d", "--confirm=false")
-		if got.Reader != "FromFlag" || got.Socket != "/tmp/flag.sock" || !got.Debug || got.Confirm {
+		if got["Reader"] != "FromFlag" || got["Socket"] != "/tmp/flag.sock" || got["Debug"] != "true" || got["Confirm"] != "false" {
 			t.Errorf("CLI flag override failed: %+v", got)
 		}
 	})
@@ -514,20 +486,24 @@ func TestCompletions(t *testing.T) {
 		return out.String()
 	}
 
-	// --reader completes attached readers with NoFileComp (:4).
-	got := runComplete("--reader", "")
-	if !strings.Contains(got, "Yubico YubiKey 00 00\treader 0") || !strings.Contains(got, "Built-in Reader\treader 1") || !strings.Contains(got, ":4") {
-		t.Errorf("--reader completion unexpected:\n%s", got)
+	// --reader completes attached readers with NoFileComp (:4) on root and subcommands.
+	for _, args := range [][]string{{"--reader", ""}, {"readers", "--reader", ""}, {"config", "show", "-r", ""}} {
+		got := runComplete(args...)
+		if !strings.Contains(got, "Yubico YubiKey 00 00\treader 0") || !strings.Contains(got, "Built-in Reader\treader 1") || !strings.Contains(got, ":4") {
+			t.Errorf("%v completion unexpected:\n%s", args, got)
+		}
 	}
 
-	// --config filters config extensions (:8).
-	got = runComplete("--config", "")
-	if !strings.Contains(got, "yaml") || !strings.Contains(got, "toml") || !strings.Contains(got, "json") || !strings.Contains(got, ":8") {
-		t.Errorf("--config completion unexpected:\n%s", got)
+	// --config filters config extensions (:8) on root and subcommands.
+	for _, args := range [][]string{{"--config", ""}, {"config", "show", "--config", ""}} {
+		got := runComplete(args...)
+		if !strings.Contains(got, "yaml") || !strings.Contains(got, "toml") || !strings.Contains(got, "json") || !strings.Contains(got, ":8") {
+			t.Errorf("%v completion unexpected:\n%s", args, got)
+		}
 	}
 
 	// --socket filters .sock extension (:8).
-	got = runComplete("--socket", "")
+	got := runComplete("--socket", "")
 	if !strings.Contains(got, "sock") || !strings.Contains(got, ":8") {
 		t.Errorf("--socket completion unexpected:\n%s", got)
 	}

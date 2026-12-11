@@ -118,8 +118,8 @@ piv-ssh-agent -d                      # or --debug: log the cards and signatures
 piv-ssh-agent --confirm               # ask before every signature
 piv-ssh-agent --config config.yaml    # load non-secret defaults from YAML, TOML, or JSON
 piv-ssh-agent --version               # print the version and exit
-piv-ssh-agent readers                 # list attached PC/SC readers (or --json)
-piv-ssh-agent config show             # inspect resolved flags, env, and config file (or --json)
+piv-ssh-agent readers                 # list attached PC/SC readers
+piv-ssh-agent config show             # inspect resolved flags, env, and config file
 piv-ssh-agent completion zsh          # generate shell completions (bash, zsh, fish, powershell)
 ssh-add -L >> ~/.ssh/authorized_keys  # the cards' keys, from the running agent
 ssh-add -x                            # lock: no keys, no signatures, the PINs forgotten

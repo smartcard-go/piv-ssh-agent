@@ -5,7 +5,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -117,27 +116,19 @@ func (a *App) NewRootCmd() *cobra.Command {
 	pf.BoolVarP(&a.Debug, "debug", "d", false, "log the cards and signatures in detail (env PIV_SSH_AGENT_DEBUG)")
 	pf.BoolVar(&a.Confirm, "confirm", false, "ask before every signature (env PIV_SSH_AGENT_CONFIRM)")
 
-	_ = root.MarkPersistentFlagFilename("config", "yaml", "yml", "toml", "json")
-	_ = root.RegisterFlagCompletionFunc("reader", cobrax.CompleteReaders(readerNames))
-	_ = root.MarkPersistentFlagFilename("socket", "sock")
-
 	root.AddCommand(
 		a.readersCmd(),
 		a.configCmd(),
 	)
 
+	cobrax.RegisterFlagCompletions(root, map[string]cobrax.CompletionFunc{
+		"config": cobrax.CompleteFileExts("yaml", "yml", "toml", "json"),
+		"reader": cobrax.CompleteReaders(readerNames),
+		"socket": cobrax.CompleteFileExts("sock"),
+	})
 	cobrax.ApplyNoFileCompletions(root)
 	cobrax.AttachExamples(root, examples)
 	return root
-}
-
-func (a *App) report(asJSON bool, v any, text func(io.Writer) error) error {
-	if !asJSON {
-		return text(a.Out)
-	}
-	enc := json.NewEncoder(a.Out)
-	enc.SetIndent("", "  ")
-	return enc.Encode(v)
 }
 
 func pivAgentClassifier(err error) (int, bool) {

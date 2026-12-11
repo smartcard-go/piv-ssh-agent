@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"io"
 	"os"
 	"strconv"
 
@@ -9,16 +8,6 @@ import (
 	"github.com/smartcard-go/clikit/sheet"
 	"github.com/spf13/cobra"
 )
-
-// ResolvedConfigJSON is the non-secret configuration summary printed by
-// `piv-ssh-agent config show`.
-type ResolvedConfigJSON struct {
-	ConfigFile string `json:"config_file,omitempty"`
-	Reader     string `json:"reader,omitempty"`
-	Socket     string `json:"socket,omitempty"`
-	Debug      bool   `json:"debug"`
-	Confirm    bool   `json:"confirm"`
-}
 
 func (a *App) loadConfig(cmd *cobra.Command) error {
 	cfgFile := a.ConfigFile
@@ -53,47 +42,35 @@ func (a *App) configCmd() *cobra.Command {
 		Use:   "config",
 		Short: "inspect resolved CLI configuration (flags, environment, and config file)",
 	}
-	var asJSON bool
-	show := &cobra.Command{
+	cmd.AddCommand(&cobra.Command{
 		Use:   "show",
 		Short: "show active config file and resolved non-secret settings",
 		Args:  cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
-			out := ResolvedConfigJSON{
-				ConfigFile: a.ConfigUsed,
-				Reader:     a.Reader,
-				Socket:     a.Socket,
-				Debug:      a.Debug,
-				Confirm:    a.Confirm,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s := sheet.New(cmd.OutOrStdout())
+			cfgFile := a.ConfigUsed
+			if cfgFile == "" {
+				cfgFile = "(none)"
 			}
-			return a.report(asJSON, &out, func(w io.Writer) error {
-				s := sheet.New(w)
-				cfgFile := out.ConfigFile
-				if cfgFile == "" {
-					cfgFile = "(none)"
+			readerVal := a.Reader
+			if readerVal == "" {
+				readerVal = "(all)"
+			}
+			socketVal := a.Socket
+			if socketVal == "" {
+				if def, err := defaultSocketPath(); err == nil {
+					socketVal = def
+				} else {
+					socketVal = "(default)"
 				}
-				readerVal := out.Reader
-				if readerVal == "" {
-					readerVal = "(all)"
-				}
-				socketVal := out.Socket
-				if socketVal == "" {
-					if def, err := defaultSocketPath(); err == nil {
-						socketVal = def
-					} else {
-						socketVal = "(default)"
-					}
-				}
-				s.Row("Config file", cfgFile)
-				s.Row("Reader", readerVal)
-				s.Row("Socket", socketVal)
-				s.Row("Debug", strconv.FormatBool(out.Debug))
-				s.Row("Confirm", strconv.FormatBool(out.Confirm))
-				return s.Flush()
-			})
+			}
+			s.Row("Config file", cfgFile)
+			s.Row("Reader", readerVal)
+			s.Row("Socket", socketVal)
+			s.Row("Debug", strconv.FormatBool(a.Debug))
+			s.Row("Confirm", strconv.FormatBool(a.Confirm))
+			return s.Flush()
 		},
-	}
-	show.Flags().BoolVar(&asJSON, "json", false, "write configuration as JSON")
-	cmd.AddCommand(show)
+	})
 	return cmd
 }

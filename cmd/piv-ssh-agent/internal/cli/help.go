@@ -16,10 +16,8 @@ var examples = map[string]string{
 piv-ssh-agent -d
 piv-ssh-agent -r "YubiKey" -a ~/.piv-agent.sock
 piv-ssh-agent --confirm`,
-	"readers": `piv-ssh-agent readers
-piv-ssh-agent readers --json`,
-	"config": `piv-ssh-agent config show`,
+	"readers": `piv-ssh-agent readers`,
+	"config":  `piv-ssh-agent config show`,
 	"config show": `piv-ssh-agent config show
-piv-ssh-agent config show --json
 piv-ssh-agent --config ~/.config/piv-ssh-agent/config.yaml config show`,
 }
