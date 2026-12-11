@@ -5,11 +5,8 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"sync"
-
-	"golang.org/x/sys/unix"
 )
 
 // Terminal asks at the agent's controlling terminal, as ssh does where it is
@@ -23,10 +20,13 @@ import (
 // or as its card leaves, without leaving a read behind to swallow the next
 // answer.
 type Terminal struct {
-	mu    sync.Mutex // one question at a time
-	w     io.Writer
-	fd    int        // the terminal's descriptor, for its echo and input queue; -1 for none
-	lines chan input // from the reading goroutine
+	mu        sync.Mutex // one question at a time
+	w         io.Writer
+	fd        int        // the terminal's descriptor, for its echo and input queue; -1 for none
+	lines     chan input // from the reading goroutine
+	closer    io.Closer
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // input is a line read from the terminal, its newline cut, or why none was.
@@ -35,19 +35,15 @@ type input struct {
 	err  error
 }
 
-// OpenTerminal is the controlling terminal, /dev/tty, where the agent has
-// one: it runs in a terminal, not under systemd or launchd.
-func OpenTerminal() (*Terminal, error) {
-	f, err := os.OpenFile("/dev/tty", os.O_RDWR, 0)
-	if err != nil {
-		return nil, err
-	}
-	fd := int(f.Fd())
-	if _, err := unix.IoctlGetTermios(fd, getTermios); err != nil {
-		_ = f.Close()
-		return nil, errors.New("prompt: /dev/tty is not a terminal")
-	}
-	return newTerminal(f, f, fd), nil
+// Close releases the underlying terminal file descriptor and stops the reading
+// goroutine. It is safe to call more than once.
+func (t *Terminal) Close() error {
+	t.closeOnce.Do(func() {
+		if t.closer != nil {
+			t.closeErr = t.closer.Close()
+		}
+	})
+	return t.closeErr
 }
 
 // newTerminal is a Terminal reading r and writing w, and starts its reading
@@ -58,6 +54,8 @@ func newTerminal(r io.Reader, w io.Writer, fd int) *Terminal {
 	return t
 }
 
+const maxTerminalLine = 256
+
 // readLines reads the terminal's lines, and hands each to t.lines. It reads
 // a byte at a time, so that it holds no more than the line it is on: the
 // rest stays in the terminal's input queue, for settle to discard.
@@ -65,6 +63,7 @@ func newTerminal(r io.Reader, w io.Writer, fd int) *Terminal {
 // of any other input, or an error, it stops.
 func (t *Terminal) readLines(r io.Reader) {
 	line := make([]byte, 0, 64)
+	defer func() { clear(line) }()
 	var b [1]byte
 	for {
 		n, err := r.Read(b[:])
@@ -73,7 +72,9 @@ func (t *Terminal) readLines(r io.Reader) {
 			t.lines <- input{line: bytes.TrimRight(line, "\r")}
 			line = make([]byte, 0, 64)
 		case n == 1:
-			line = append(line, b[0])
+			if len(line) < maxTerminalLine {
+				line = append(line, b[0])
+			}
 		case len(line) > 0 && errors.Is(err, io.EOF): // Ctrl-D after some of a line
 			t.lines <- input{line: line}
 			line = make([]byte, 0, 64)
@@ -153,20 +154,10 @@ func (t *Terminal) read(ctx context.Context) ([]byte, error) {
 func (t *Terminal) settle(echo bool) (restore func(), err error) {
 	restore = func() {}
 	if t.fd >= 0 {
-		old, err := unix.IoctlGetTermios(t.fd, getTermios)
+		restore, err = settleTermios(t.fd, echo)
 		if err != nil {
 			return nil, err
 		}
-		set := *old
-		if !echo {
-			set.Lflag &^= unix.ECHO
-			set.Lflag |= unix.ICANON | unix.ISIG
-			set.Iflag |= unix.ICRNL
-		}
-		if err := unix.IoctlSetTermios(t.fd, setTermiosFlush, &set); err != nil {
-			return nil, err
-		}
-		restore = func() { _ = unix.IoctlSetTermios(t.fd, setTermios, old) }
 	}
 	for {
 		select {
