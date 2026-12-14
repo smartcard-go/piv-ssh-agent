@@ -22,7 +22,7 @@ func readerNames() ([]string, error) {
 	return names, nil
 }
 
-func (a *App) readersCmd() *cobra.Command {
+func (*App) readersCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "readers",
 		Short: "list attached PC/SC smartcard readers",

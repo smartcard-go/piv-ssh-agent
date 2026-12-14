@@ -121,7 +121,7 @@ func (b *blockingPrompter) PIN(ctx context.Context, _ prompt.Request) ([]byte, e
 	}
 }
 
-func (b *blockingPrompter) Confirm(context.Context, prompt.Request) (bool, error) { return true, nil }
+func (*blockingPrompter) Confirm(context.Context, prompt.Request) (bool, error) { return true, nil }
 
 // TestSignPromptsWithoutHoldingCard verifies that sign does not hold a PC/SC
 // transaction on the reader while waiting for the user to enter the PIN.
@@ -176,7 +176,7 @@ type confirmWaiter struct {
 	ended chan error
 }
 
-func (c *confirmWaiter) PIN(context.Context, prompt.Request) ([]byte, error) {
+func (*confirmWaiter) PIN(context.Context, prompt.Request) ([]byte, error) {
 	return []byte("123456"), nil
 }
 

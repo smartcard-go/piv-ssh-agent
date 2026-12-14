@@ -54,7 +54,11 @@ func startPinnedAgent(t *testing.T, opts agent.Options) (*agent.Agent, sshagent.
 	go func() {
 		done <- ag.Run(ctx)
 	}()
-	t.Cleanup(func() { <-done })
+	t.Cleanup(func() {
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Logf("agent.Run: %v", err)
+		}
+	})
 
 	server, conn := net.Pipe()
 	t.Cleanup(func() {

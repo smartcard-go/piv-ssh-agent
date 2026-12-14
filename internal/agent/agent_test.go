@@ -282,7 +282,7 @@ func (w *waiter) PIN(ctx context.Context, _ prompt.Request) ([]byte, error) {
 	return nil, ctx.Err()
 }
 
-func (w *waiter) Confirm(context.Context, prompt.Request) (bool, error) { return false, nil }
+func (*waiter) Confirm(context.Context, prompt.Request) (bool, error) { return false, nil }
 
 // The card leaving ends the prompt for its PIN, rather than leaving it open
 // for a card that is gone.

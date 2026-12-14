@@ -70,7 +70,7 @@ func (a *App) Run(ctx context.Context, args []string) int {
 
 // Execute builds a fresh Cobra command tree for a and runs args.
 func (a *App) Execute(ctx context.Context, args []string) error {
-	return cobrax.Execute(ctx, a.NewRootCmd(), args, a.Err)
+	return cobrax.Execute(ctx, a.NewRootCmd(), args, a.Err) //nolint:contextcheck // Cobra binds ctx via ExecuteContext
 }
 
 // NewRootCmd constructs a fresh Cobra command tree bound to a.

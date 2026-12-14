@@ -110,7 +110,7 @@ func (s *session) Unlock(passphrase []byte) error {
 	return err
 }
 
-func (s *session) Signers() ([]ssh.Signer, error) { return nil, errPIVOnly }
+func (*session) Signers() ([]ssh.Signer, error) { return nil, errPIVOnly }
 
 func (s *session) Extension(name string, _ []byte) ([]byte, error) {
 	s.a.log.DebugContext(s.ctx, "request", "op", "extension", "from", s.from, "extension", name, "answer", "unsupported")
@@ -202,18 +202,19 @@ func (a *Agent) unlock(passphrase []byte) error {
 // whileUnlocked returns a context derived from ctx that is canceled if the
 // agent is locked, along with the current lock epoch. It fails with errLocked
 // if the agent is already locked.
-func (a *Agent) whileUnlocked(ctx context.Context) (context.Context, uint64, func(), error) {
+func (a *Agent) whileUnlocked(ctx context.Context) (opCtx context.Context, epoch uint64, stop func(), err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.locked != nil {
 		return nil, 0, nil, errLocked
 	}
-	epoch := a.lockEpoch
-	opCtx, cancel := context.WithCancel(ctx)
+	epoch = a.lockEpoch
+	var cancel context.CancelFunc
+	opCtx, cancel = context.WithCancel(ctx)
 	a.nextOp++
 	id := a.nextOp
 	a.onLock[id] = cancel
-	stop := func() {
+	stop = func() {
 		a.mu.Lock()
 		delete(a.onLock, id)
 		a.mu.Unlock()

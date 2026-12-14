@@ -64,14 +64,14 @@ func isolateEnv(t *testing.T) {
 	}
 }
 
-func newTestApp() (*App, *syncBuf, *syncBuf) {
-	out, errOut := &syncBuf{}, &syncBuf{}
-	a := &App{
+func newTestApp() (app *App, stdout, stderr *syncBuf) {
+	stdout, stderr = &syncBuf{}, &syncBuf{}
+	app = &App{
 		In:  strings.NewReader(""),
-		Out: out,
-		Err: errOut,
+		Out: stdout,
+		Err: stderr,
 	}
-	return a, out, errOut
+	return app, stdout, stderr
 }
 
 func addCardInReader(t *testing.T, svc *pcsctest.Service, name pcsc.Reader, cn string) (*ecdsa.PrivateKey, *atomic.Int64) {

@@ -11,6 +11,7 @@ card only to sign, and resets it after.
 Pass --reader (-r) to pin the agent to a single PC/SC reader so inserting or
 removing cards in other readers is completely ignored.`
 
+//nolint:dupword // multi-line command usage examples
 var examples = map[string]string{
 	"": `piv-ssh-agent
 piv-ssh-agent -d
