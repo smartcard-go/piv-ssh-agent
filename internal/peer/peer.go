@@ -9,8 +9,10 @@ import (
 
 // Process is a socket's peer.
 type Process struct {
-	PID  int
-	Name string // the command's name, where the system says
+	PID    int
+	UID    int
+	HasUID bool
+	Name   string // the command's name, where the system says
 }
 
 func (p Process) String() string {
@@ -26,13 +28,14 @@ func Of(conn *net.UnixConn) (Process, error) {
 	if err != nil {
 		return Process{}, err
 	}
-	var pid int
+	var pid, uid int
+	var hasUID bool
 	var perr error
-	if err := raw.Control(func(fd uintptr) { pid, perr = peerPID(int(fd)) }); err != nil {
+	if err := raw.Control(func(fd uintptr) { pid, uid, hasUID, perr = peerCred(int(fd)) }); err != nil {
 		return Process{}, err
 	}
 	if perr != nil {
 		return Process{}, perr
 	}
-	return Process{PID: pid, Name: name(pid)}, nil
+	return Process{PID: pid, UID: uid, HasUID: hasUID, Name: name(pid)}, nil
 }

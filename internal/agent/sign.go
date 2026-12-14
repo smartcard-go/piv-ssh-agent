@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -22,14 +23,21 @@ var errSHA1 = errors.New("agent: RSA signatures with SHA-1 (ssh-rsa) are refused
 // errNotAllowed is a signature the person refused to allow.
 var errNotAllowed = errors.New("agent: the signature was not allowed")
 
+// errCardChanged is a reader whose card no longer carries the expected
+// certificate, as after an unnoticed swap.
+var errCardChanged = errors.New("agent: the card in the reader changed")
+
 // sign signs data with the card key whose public key is public: on the card,
 // which it connects to for this alone and resets after. The PIN, where the
-// key wants it, is the one kept, or is asked for. It reports the key asked
+// key wants it, is the one kept, or is asked for before connecting to the card
+// so the card is not held while the person types. It reports the key asked
 // for, where the agent has it.
 func (a *Agent) sign(ctx context.Context, public ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, *key, error) {
-	if a.isLocked() {
-		return nil, nil, errLocked
+	unlocked, epoch, stopUnlock, err := a.whileUnlocked(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer stopUnlock()
 	k := a.find(public.Marshal())
 	if k == nil {
 		return nil, nil, errors.New("agent: no card holds that key")
@@ -39,19 +47,54 @@ func (a *Agent) sign(ctx context.Context, public ssh.PublicKey, data []byte, fla
 		return nil, k, err
 	}
 	if a.opts.Confirm {
-		if err := a.confirm(ctx, k); err != nil {
+		if err := a.confirm(unlocked, k); err != nil {
+			if a.lockedSince(epoch) {
+				return nil, k, errLocked
+			}
 			return nil, k, err
+		}
+		if a.lockedSince(epoch) {
+			return nil, k, errLocked
 		}
 	}
 	var sig *ssh.Signature
-	err = a.withPIN(ctx, k.card, func(pin pinFunc) error {
-		return onCard(ctx, k.card.reader, true, func(p *piv.Card) error {
+	err = a.withPIN(unlocked, k.card, func(ctx context.Context, pin pinFunc) error {
+		var b []byte
+		if k.slot != piv.SlotCardAuthentication {
 			var err error
-			sig, err = signOn(ctx, p, k, data, alg, piv.WithPIN(pin))
+			if b, err = pin(k.card.pinRef); err != nil {
+				return err
+			}
+			defer clear(b)
+		}
+		return onCard(ctx, k.card.reader, true, func(p *piv.Card) error {
+			if err := verifyCard(ctx, p, k.slot, k.cert); err != nil {
+				return err
+			}
+			if b != nil {
+				if err := p.VerifyPIN(ctx, k.card.pinRef, b); err != nil {
+					return err
+				}
+			}
+			var err error
+			sig, err = signOn(ctx, p, k, data, alg)
 			return err
 		})
 	})
 	return sig, k, err
+}
+
+// verifyCard confirms the card in the reader still carries want in slot,
+// before submitting a PIN or asking it to sign.
+func verifyCard(ctx context.Context, p *piv.Card, slot piv.Slot, want *x509.Certificate) error {
+	got, err := p.Certificate(ctx, slot)
+	if err != nil {
+		return err
+	}
+	if !got.Equal(want) {
+		return errCardChanged
+	}
+	return nil
 }
 
 // algorithm is the signature algorithm flags ask of k: RSA with SHA-256 or
@@ -86,12 +129,12 @@ func (a *Agent) confirm(ctx context.Context, k *key) error {
 }
 
 // signOn signs with the key on p, the key's card.
-func signOn(ctx context.Context, p *piv.Card, k *key, data []byte, alg string, o ...piv.Option) (*ssh.Signature, error) {
+func signOn(ctx context.Context, p *piv.Card, k *key, data []byte, alg string) (*ssh.Signature, error) {
 	pk, err := p.KeyFor(k.slot, k.cert.PublicKey)
 	if err != nil {
 		return nil, err
 	}
-	s, err := ssh.NewSignerFromSigner(pk.Signer(ctx, o...))
+	s, err := ssh.NewSignerFromSigner(pk.Signer(ctx))
 	if err != nil {
 		return nil, err
 	}

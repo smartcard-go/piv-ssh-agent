@@ -27,15 +27,22 @@ type pinFunc = func(piv.Reference) ([]byte, error)
 // to, so that the card is not held while the person types. A canceled prompt
 // is asked again at the first signature that needs the PIN.
 func (a *Agent) askPIN(ctx context.Context, c *card) {
-	err := a.withPIN(ctx, c, func(pin pinFunc) error {
+	err := a.withPIN(ctx, c, func(ctx context.Context, pin pinFunc) error {
 		b, err := pin(c.pinRef)
 		if err != nil {
 			return err
 		}
 		defer clear(b)
-		return onCard(ctx, c.reader, true, func(p *piv.Card) error { return p.Verify(ctx, c.pinRef, b) })
+		return onCard(ctx, c.reader, true, func(p *piv.Card) error {
+			if len(c.keys) > 0 {
+				if err := verifyCard(ctx, p, c.keys[0].slot, c.keys[0].cert); err != nil {
+					return err
+				}
+			}
+			return p.VerifyPIN(ctx, c.pinRef, b)
+		})
 	})
-	if err != nil && !errors.Is(err, prompt.ErrCanceled) && !errors.Is(err, errCardLeft) {
+	if err != nil && !errors.Is(err, prompt.ErrCanceled) && !errors.Is(err, errCardLeft) && !errors.Is(err, errLocked) {
 		a.log.WarnContext(ctx, "asking for the PIN", "reader", c.reader, "err", err)
 	}
 }
@@ -47,14 +54,19 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 // again, so that the agent cannot block the card. One operation uses the card
 // at a time, so that a prompt already open, as at the card's arrival, is
 // waited for rather than opened twice. The card leaving ends a prompt open
-// for it, with errCardLeft.
-func (a *Agent) withPIN(ctx context.Context, c *card, op func(pin pinFunc) error) error {
-	present, stop := c.whilePresent(ctx)
-	defer stop()
+// for it, with errCardLeft; locking the agent ends it with errLocked.
+func (a *Agent) withPIN(ctx context.Context, c *card, op func(ctx context.Context, pin pinFunc) error) error {
+	unlocked, epoch, stopUnlock, err := a.whileUnlocked(ctx)
+	if err != nil {
+		return err
+	}
+	defer stopUnlock()
+	present, stopPresent := c.whilePresent(unlocked)
+	defer stopPresent()
 	for why := ""; ; {
-		src := &pinSource{a: a, c: c, ctx: present, why: why}
+		src := &pinSource{a: a, c: c, ctx: present, epoch: epoch, why: why}
 		c.busy.Lock()
-		err := op(src.pin)
+		err := op(present, src.pin)
 		src.done(err == nil)
 		c.busy.Unlock()
 		if err == nil {
@@ -62,6 +74,13 @@ func (a *Agent) withPIN(ctx context.Context, c *card, op func(pin pinFunc) error
 		}
 		if c.present.Err() != nil {
 			return errCardLeft
+		}
+		if a.lockedSince(epoch) {
+			return errLocked
+		}
+		if errors.Is(err, errCardChanged) {
+			c.forgetPIN()
+			return err
 		}
 		reason, blocked := refusal(err)
 		switch {
@@ -91,7 +110,7 @@ func (a *Agent) promptPIN(ctx context.Context, c *card, why string) ([]byte, err
 		name = "Global PIN"
 	}
 	return a.opts.Prompter.PIN(ctx, prompt.Request{
-		Description: fmt.Sprintf("Enter the %s of the PIV card in %s, for SSH.", name, c.reader),
+		Description: fmt.Sprintf("Enter the %s of the PIV card in %s, for SSH.", name, sanitizeText(string(c.reader))),
 		Prompt:      name + ":",
 		Error:       why,
 	})
@@ -100,10 +119,11 @@ func (a *Agent) promptPIN(ctx context.Context, c *card, why string) ([]byte, err
 // pinSource gives the card the PIN it wants for one try of an operation: the
 // one kept, or one the person types, and remembers which.
 type pinSource struct {
-	a   *Agent
-	c   *card
-	ctx context.Context //nolint:containedctx // piv.WithPIN's callback takes none
-	why string          // what was wrong with the last PIN, for the prompt
+	a     *Agent
+	c     *card
+	ctx   context.Context //nolint:containedctx // piv.WithPIN's callback takes none
+	epoch uint64
+	why   string // what was wrong with the last PIN, for the prompt
 
 	kept    bool   // the PIN given was the one kept
 	entered []byte // the PIN typed, kept once the card takes it
@@ -125,8 +145,10 @@ func (s *pinSource) pin(piv.Reference) ([]byte, error) {
 // done keeps the PIN typed, where the card took it, and clears it.
 func (s *pinSource) done(taken bool) {
 	if taken && s.entered != nil {
-		if err := s.c.keepPIN(s.entered); err != nil {
-			s.a.log.WarnContext(s.ctx, "keeping the PIN", "reader", s.c.reader, "err", err)
+		if err := s.a.keepPIN(s.c, s.epoch, s.entered); err != nil {
+			if !errors.Is(err, errLocked) {
+				s.a.log.WarnContext(s.ctx, "keeping the PIN", "reader", s.c.reader, "err", err)
+			}
 		} else {
 			s.a.log.InfoContext(s.ctx, "PIN verified and kept", "reader", s.c.reader)
 		}
@@ -141,7 +163,7 @@ func refusal(err error) (why string, blocked bool) {
 	if errors.Is(err, piv.ErrReferenceData) {
 		return "A PIN is 6 to 8 digits.", false // the card was not asked: no try spent
 	}
-	r, ok := piv.RefusalOf(err)
+	r, ok := piv.VerificationStatusOf(err)
 	switch {
 	case !ok:
 		return "", false

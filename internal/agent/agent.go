@@ -20,9 +20,13 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"os"
 	"slices"
+	"strings"
 	"sync"
+	"time"
 
+	"github.com/smartcard-go/clikit/cobrax"
 	"github.com/smartcard-go/pcsc"
 	"golang.org/x/crypto/ssh/agent"
 
@@ -32,6 +36,16 @@ import (
 
 // Options configure an Agent.
 type Options struct {
+	// Reader restricts the agent to a single PC/SC reader matching this
+	// exact name, 0-based index, or case-insensitive substring. Empty
+	// monitors all readers.
+	Reader string
+
+	// PinnedReader locks the agent directly to an already-resolved exact
+	// PC/SC reader name, skipping ResolveReader in Run. When set, Reader
+	// is used only for logging if non-empty.
+	PinnedReader pcsc.Reader
+
 	// Prompter asks for PINs and confirmations. Without one, a key that
 	// wants the PIN cannot sign.
 	Prompter prompt.Prompter
@@ -48,26 +62,73 @@ type Agent struct {
 	opts Options
 	log  *slog.Logger
 
-	mu     sync.Mutex
-	cards  map[pcsc.Reader]*card
-	locked []byte // the hash of the lock's passphrase; nil when unlocked
+	mu                 sync.Mutex
+	cards              map[pcsc.Reader]*card
+	locked             []byte // PBKDF2-SHA256 digest of the lock passphrase; nil when unlocked
+	lockSalt           []byte // per-lock random salt
+	unlockFails        int
+	unlockBlockedUntil time.Time
+	lockEpoch          uint64 // incremented on every lock
+	nextOp             uint64
+	onLock             map[uint64]context.CancelFunc
 }
 
 // New is an agent with no cards yet: Run finds them.
 func New(opts Options) *Agent {
 	log := cmp.Or(opts.Logger, slog.Default())
-	return &Agent{opts: opts, log: log, cards: make(map[pcsc.Reader]*card)}
+	return &Agent{
+		opts:   opts,
+		log:    log,
+		cards:  make(map[pcsc.Reader]*card),
+		onLock: make(map[uint64]context.CancelFunc),
+	}
 }
 
 // Run follows the readers' cards until ctx ends: a PIV card arriving is read,
 // and its PIN asked for where a key wants it; a card leaving is forgotten,
 // its PIN with it. It returns once the prompts it started have ended.
 func (a *Agent) Run(ctx context.Context) error {
+	selector := strings.TrimSpace(a.opts.Reader)
+	pinned := a.opts.PinnedReader
+	resolved := pinned != ""
+	restricted := resolved || selector != ""
+	switch {
+	case resolved:
+		if selector != "" {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+		} else {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned)
+		}
+	case selector != "":
+		var err error
+		pinned, resolved, err = ResolveReader(ctx, selector)
+		if err != nil {
+			return err
+		}
+		if resolved {
+			a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+		} else {
+			a.log.InfoContext(ctx, "waiting for reader", "selector", selector)
+		}
+	}
+
 	var prompts sync.WaitGroup
 	defer prompts.Wait()
 	for ev, err := range pcsc.Watch(ctx) {
 		if err != nil {
 			return err
+		}
+		if restricted {
+			if !resolved {
+				if !cobrax.MatchReader(string(ev.Reader), selector, -1) {
+					continue
+				}
+				pinned = ev.Reader
+				resolved = true
+				a.log.InfoContext(ctx, "pinned to reader", "reader", pinned, "selector", selector)
+			} else if ev.Reader != pinned {
+				continue
+			}
 		}
 		a.forget(ev.Reader) // whatever it held is gone, or is a new card
 		if !ev.Present() {
@@ -78,7 +139,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		a.log.InfoContext(ctx, "card arrived", "reader", ev.Reader, "keys", len(c.keys))
-		if c.wantsPIN() && a.opts.Prompter != nil {
+		if c.wantsPIN() && a.opts.Prompter != nil && !a.isLocked() {
 			prompts.Go(func() { a.askPIN(ctx, c) })
 		}
 	}
@@ -118,6 +179,10 @@ func (a *Agent) Serve(ctx context.Context, conn io.ReadWriter) error {
 	s := &session{a: a, ctx: ctx, from: "unknown"}
 	if uc, ok := conn.(*net.UnixConn); ok {
 		if p, err := peer.Of(uc); err == nil {
+			if p.HasUID && p.UID != os.Geteuid() {
+				a.log.WarnContext(ctx, "refusing Unix peer with mismatched UID", "peer", p.String(), "uid", p.UID, "want", os.Geteuid())
+				return errors.New("agent: peer UID mismatch")
+			}
 			s.from = p.String()
 		}
 	}
