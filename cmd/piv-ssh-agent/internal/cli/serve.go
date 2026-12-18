@@ -43,7 +43,7 @@ func (a *App) serve(ctx context.Context) error {
 		}
 	}
 
-	if p, err := prompt.Find(); err != nil {
+	if p, err := prompt.FindWith(a.Askpass); err != nil {
 		log.WarnContext(ctx, "no way to ask for a PIN: keys that want one will not sign", "err", err)
 	} else {
 		opts.Prompter = p

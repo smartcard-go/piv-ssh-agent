@@ -40,18 +40,34 @@ type Prompter interface {
 // openTerminal is OpenTerminal; tests replace it.
 var openTerminal = func() (Prompter, error) { return OpenTerminal() }
 
-// Find is how to ask: the askpass program SSH_ASKPASS names; else the
-// agent's terminal, where it runs in one; else ssh-askpass on PATH.
+// Find is how to ask: SMARTCARD_ASKPASS or SSH_ASKPASS; else the agent's
+// terminal, where it runs in one; else smartcard-askpass or ssh-askpass on PATH.
 func Find() (Prompter, error) {
-	if program := os.Getenv("SSH_ASKPASS"); program != "" {
-		return askpass(program)
+	return FindWith("")
+}
+
+// FindWith resolves an askpass program with precedence: explicit (flag/config),
+// SMARTCARD_ASKPASS, SSH_ASKPASS, the controlling terminal, smartcard-askpass
+// on PATH, and finally ssh-askpass on PATH.
+func FindWith(explicit string) (Prompter, error) {
+	for _, program := range []string{
+		strings.TrimSpace(explicit),
+		strings.TrimSpace(os.Getenv("SMARTCARD_ASKPASS")),
+		strings.TrimSpace(os.Getenv("SSH_ASKPASS")),
+	} {
+		if program != "" {
+			return askpass(program)
+		}
 	}
 	if t, err := openTerminal(); err == nil {
 		return t, nil
 	}
+	if p, err := askpass("smartcard-askpass"); err == nil {
+		return p, nil
+	}
 	p, err := askpass("ssh-askpass")
 	if err != nil {
-		return nil, fmt.Errorf("%w: set SSH_ASKPASS, run the agent in a terminal, or put ssh-askpass on PATH", err)
+		return nil, fmt.Errorf("%w: set --askpass, SMARTCARD_ASKPASS, SSH_ASKPASS, run the agent in a terminal, or put smartcard-askpass/ssh-askpass on PATH", err)
 	}
 	return p, nil
 }

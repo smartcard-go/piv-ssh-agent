@@ -32,6 +32,7 @@ func (a *App) loadConfig(cmd *cobra.Command) error {
 		}
 	}
 	a.Socket = v.GetString("socket")
+	a.Askpass = v.GetString("askpass")
 	a.Debug = v.GetBool("debug")
 	a.Confirm = v.GetBool("confirm")
 	return nil
@@ -64,9 +65,14 @@ func (a *App) configCmd() *cobra.Command {
 					socketVal = "(default)"
 				}
 			}
+			askpassVal := a.Askpass
+			if askpassVal == "" {
+				askpassVal = "(auto)"
+			}
 			s.Row("Config file", cfgFile)
 			s.Row("Reader", readerVal)
 			s.Row("Socket", socketVal)
+			s.Row("Askpass", askpassVal)
 			s.Row("Debug", strconv.FormatBool(a.Debug))
 			s.Row("Confirm", strconv.FormatBool(a.Confirm))
 			return s.Flush()

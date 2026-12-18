@@ -30,6 +30,7 @@ type App struct {
 	ConfigUsed string
 	Reader     string
 	Socket     string
+	Askpass    string
 	Debug      bool
 	Confirm    bool
 }
@@ -113,6 +114,7 @@ func (a *App) NewRootCmd() *cobra.Command {
 	pf.StringVar(&a.ConfigFile, "config", "", "path to YAML, TOML, or JSON config file (default: ~/.config/piv-ssh-agent/config.*; env PIV_SSH_AGENT_CONFIG)")
 	pf.StringVarP(&a.Reader, "reader", "r", "", "pin the agent to one PC/SC reader: exact name, 0-based index, or unique substring (env PIV_SSH_AGENT_READER, PIV_READER)")
 	pf.StringVarP(&a.Socket, "socket", "a", "", "listen on Unix socket path (default: $XDG_RUNTIME_DIR/piv-ssh-agent/agent.sock, else ~/.piv-ssh-agent.sock; env PIV_SSH_AGENT_SOCKET)")
+	pf.StringVar(&a.Askpass, "askpass", "", "SSH_ASKPASS-compatible program for PIN and confirm prompts (env PIV_SSH_AGENT_ASKPASS, SMARTCARD_ASKPASS, SSH_ASKPASS)")
 	pf.BoolVarP(&a.Debug, "debug", "d", false, "log the cards and signatures in detail (env PIV_SSH_AGENT_DEBUG)")
 	pf.BoolVar(&a.Confirm, "confirm", false, "ask before every signature (env PIV_SSH_AGENT_CONFIRM)")
 
