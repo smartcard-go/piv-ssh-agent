@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/smartcard-go/pcsc"
 	"golang.org/x/crypto/ssh"
@@ -23,17 +24,18 @@ var slots = []piv.Slot{piv.SlotAuthentication, piv.SlotSignature, piv.SlotCardAu
 // card is a PIV card in a reader: the keys it offers, and its PIN once given.
 type card struct {
 	reader pcsc.Reader
-	keys   []*key
-	pinRef piv.Reference // the PIN to ask for: the primary one
+	pinRef piv.Reference // the PIN to ask for: the primary one (updated under busy)
 
-	busy sync.Mutex // held while the card is used, or its PIN asked for: one at a time
+	busy sync.Mutex // held while the card is used, refreshed, or its PIN asked for: one at a time
 
 	present context.Context //nolint:containedctx // ends when the card leaves, and the prompts for its PIN with it
 	leave   context.CancelFunc
 
-	mu   sync.Mutex
-	pin  *secret.PIN
-	gone bool
+	mu       sync.Mutex
+	keys     []*key
+	loadedAt time.Time
+	pin      *secret.PIN
+	gone     bool
 }
 
 // key is a key on a card, offered to SSH.
@@ -49,9 +51,26 @@ type key struct {
 // keys, and the PIN the cardholder is asked for.
 func (a *Agent) load(ctx context.Context, reader pcsc.Reader) (*card, error) {
 	c := &card{reader: reader}
-	err := onCard(ctx, reader, false, func(p *piv.Card) error {
+	keys, pinRef, err := a.readCard(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	c.keys = keys
+	c.pinRef = pinRef
+	c.loadedAt = time.Now()
+	return c, nil
+}
+
+// readCard reads the offered slots' certificates and primary PIN reference for
+// c without holding c.mu.
+func (a *Agent) readCard(ctx context.Context, c *card) ([]*key, piv.Reference, error) {
+	var (
+		keys   []*key
+		pinRef piv.Reference
+	)
+	err := onCard(ctx, c.reader, false, func(p *piv.Card) error {
 		var err error
-		if c.pinRef, err = p.PrimaryPIN(ctx); err != nil {
+		if pinRef, err = p.PrimaryPIN(ctx); err != nil {
 			return err
 		}
 		for sc, err := range p.Certificates(ctx) {
@@ -63,17 +82,42 @@ func (a *Agent) load(ctx context.Context, reader pcsc.Reader) (*card, error) {
 			}
 			k, err := newKey(c, sc.Slot, sc.Certificate)
 			if err != nil {
-				a.log.WarnContext(ctx, "a key SSH does not take", "reader", reader, "slot", sc.Slot, "err", err)
+				a.log.WarnContext(ctx, "a key SSH does not take", "reader", c.reader, "slot", sc.Slot, "err", err)
 				continue
 			}
-			c.keys = append(c.keys, k)
+			keys = append(keys, k)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return c, nil
+	return keys, pinRef, nil
+}
+
+// refreshCard re-reads c's certificates in place when force is true or the
+// refresh cooldown has elapsed. It skips silently if c is currently busy or
+// unreadable, and drops the cached PIN unless at least one certificate matches.
+func (a *Agent) refreshCard(ctx context.Context, c *card, force bool) {
+	if !force && time.Since(c.lastLoaded()) < a.refreshInterval {
+		return
+	}
+	if !c.busy.TryLock() {
+		return
+	}
+	defer c.busy.Unlock()
+	if (!force && time.Since(c.lastLoaded()) < a.refreshInterval) || c.isGone() {
+		return
+	}
+	keys, pinRef, err := a.readCard(ctx, c)
+	if err != nil {
+		a.log.DebugContext(ctx, "refreshing card", "reader", c.reader, "err", err)
+		return
+	}
+	changed, pinKept := c.replaceKeys(keys, pinRef, time.Now())
+	if changed {
+		a.log.InfoContext(ctx, "card reloaded", "reader", c.reader, "keys", len(keys), "pin_kept", pinKept)
+	}
 }
 
 func newKey(c *card, s piv.Slot, cert *x509.Certificate) (*key, error) {
@@ -113,7 +157,68 @@ func sanitizeText(s string) string {
 // wantsPIN reports whether a key of the card needs the PIN to sign: all but
 // the card authentication key's.
 func (c *card) wantsPIN() bool {
-	return slices.ContainsFunc(c.keys, func(k *key) bool { return k.slot != piv.SlotCardAuthentication })
+	return slices.ContainsFunc(c.currentKeys(), func(k *key) bool { return k.slot != piv.SlotCardAuthentication })
+}
+
+func (c *card) currentKeys() []*key {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.keys)
+}
+
+func (c *card) lastLoaded() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loadedAt
+}
+
+func (c *card) isGone() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gone
+}
+
+// replaceKeys updates c's cached keys and load timestamp. Caller must hold
+// c.busy. If no certificate matches the previous set (e.g. a card was swapped
+// in place), the cached PIN is dropped so it can never be sent to another card.
+func (c *card) replaceKeys(updated []*key, pinRef piv.Reference, now time.Time) (changed, pinKept bool) {
+	c.pinRef = pinRef
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gone {
+		return false, false
+	}
+	same := sameCard(c.keys, updated)
+	if !same {
+		c.forgetPINLocked()
+	}
+	changed = !keysEqual(c.keys, updated)
+	c.keys = updated
+	c.loadedAt = now
+	return changed, same && c.pin != nil
+}
+
+func sameCard(prev, updated []*key) bool {
+	for _, o := range prev {
+		for _, u := range updated {
+			if o.slot == u.slot && o.cert.Equal(u.cert) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func keysEqual(a, b []*key) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].slot != b[i].slot || !a[i].cert.Equal(b[i].cert) {
+			return false
+		}
+	}
+	return true
 }
 
 // keptPIN is a copy of the PIN kept for the card, which the caller clears, or

@@ -46,7 +46,7 @@ func New() *App {
 // Main runs the piv-ssh-agent CLI with args, handles termination signals,
 // prints errors, and returns the process exit code.
 func Main(args []string) int {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	return New().Run(ctx, args)

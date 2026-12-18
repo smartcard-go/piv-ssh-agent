@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sync/errgroup"
 
@@ -63,6 +65,20 @@ func (a *App) serve(ctx context.Context) error {
 	// ends, or any fails.
 	g, ctx := errgroup.WithContext(ctx)
 	g.Go(func() error { return ag.Run(ctx) })
+	g.Go(func() error {
+		hup := make(chan os.Signal, 1)
+		signal.Notify(hup, syscall.SIGHUP)
+		defer signal.Stop(hup)
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-hup:
+				log.InfoContext(ctx, "reloading cards", "signal", "SIGHUP")
+				ag.Reload(ctx)
+			}
+		}
+	})
 	for _, l := range ls {
 		g.Go(func() error { return ag.Listen(ctx, l) })
 	}

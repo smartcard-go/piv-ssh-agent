@@ -34,8 +34,8 @@ func (a *Agent) askPIN(ctx context.Context, c *card) {
 		}
 		defer clear(b)
 		return onCard(ctx, c.reader, true, func(p *piv.Card) error {
-			if len(c.keys) > 0 {
-				if err := verifyCard(ctx, p, c.keys[0].slot, c.keys[0].cert); err != nil {
+			if keys := c.currentKeys(); len(keys) > 0 {
+				if err := verifyCard(ctx, p, keys[0].slot, keys[0].cert); err != nil {
 					return err
 				}
 			}

@@ -52,6 +52,7 @@ func (s *session) request(op string, err error, attrs ...any) {
 
 // List is the keys of the cards in the readers; none while locked.
 func (s *session) List() ([]*agent.Key, error) {
+	s.a.refresh(s.ctx, false)
 	keys := s.a.keys()
 	out := make([]*agent.Key, 0, len(keys))
 	for _, k := range keys {

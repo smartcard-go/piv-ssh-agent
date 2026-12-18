@@ -55,12 +55,19 @@ type Options struct {
 
 	// Logger logs the cards and the signatures; slog.Default where nil.
 	Logger *slog.Logger
+
+	// RefreshInterval is the minimum time between lazy certificate refreshes
+	// on List. Zero defaults to 2s; Reload always refreshes immediately.
+	RefreshInterval time.Duration
 }
+
+const defaultRefreshInterval = 2 * time.Second
 
 // Agent is an SSH agent over PIV cards. It is safe for concurrent use.
 type Agent struct {
-	opts Options
-	log  *slog.Logger
+	opts            Options
+	log             *slog.Logger
+	refreshInterval time.Duration
 
 	mu                 sync.Mutex
 	cards              map[pcsc.Reader]*card
@@ -77,10 +84,11 @@ type Agent struct {
 func New(opts Options) *Agent {
 	log := cmp.Or(opts.Logger, slog.Default())
 	return &Agent{
-		opts:   opts,
-		log:    log,
-		cards:  make(map[pcsc.Reader]*card),
-		onLock: make(map[uint64]context.CancelFunc),
+		opts:            opts,
+		log:             log,
+		refreshInterval: cmp.Or(opts.RefreshInterval, defaultRefreshInterval),
+		cards:           make(map[pcsc.Reader]*card),
+		onLock:          make(map[uint64]context.CancelFunc),
 	}
 }
 
@@ -138,7 +146,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		a.log.InfoContext(ctx, "card arrived", "reader", ev.Reader, "keys", len(c.keys))
+		a.log.InfoContext(ctx, "card arrived", "reader", ev.Reader, "keys", len(c.currentKeys()))
 		if c.wantsPIN() && a.opts.Prompter != nil && !a.isLocked() {
 			prompts.Go(func() { a.askPIN(ctx, c) })
 		}
@@ -223,6 +231,26 @@ func (a *Agent) Close() {
 	}
 }
 
+// Reload re-reads the certificates on every currently present card, ignoring
+// the refresh cooldown. Cached PINs are kept when the card still carries at
+// least one previously seen certificate, and forgotten otherwise.
+func (a *Agent) Reload(ctx context.Context) {
+	a.refresh(ctx, true)
+}
+
+func (a *Agent) refresh(ctx context.Context, force bool) {
+	a.mu.Lock()
+	if a.locked != nil {
+		a.mu.Unlock()
+		return
+	}
+	cards := slices.Collect(maps.Values(a.cards))
+	a.mu.Unlock()
+	for _, c := range cards {
+		a.refreshCard(ctx, c, force)
+	}
+}
+
 // keys are the keys offered, by reader then slot.
 func (a *Agent) keys() []*key {
 	a.mu.Lock()
@@ -232,7 +260,7 @@ func (a *Agent) keys() []*key {
 	}
 	var out []*key
 	for _, r := range slices.Sorted(maps.Keys(a.cards)) {
-		out = append(out, a.cards[r].keys...)
+		out = append(out, a.cards[r].currentKeys()...)
 	}
 	return out
 }
